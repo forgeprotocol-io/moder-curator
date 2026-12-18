@@ -4000,8 +4000,10 @@ def upload_to_admin():
     for b in brands:
         for p in b["products"]:
             key = _norm_url(p["url"])
-            if key in tag_overrides:
-                p["tags"] = tag_overrides[key]
+            # 18-12-2026: solo se guardan las etiquetas escritas a mano en el Paso 4.
+            # Las que trae la tienda (tags internos de Shopify: «SS25», «new»…) no
+            # sirven y además impedían que la IA propusiera las 6 etiquetas.
+            p["tags"] = tag_overrides.get(key) or []
 
     # Apply TOP 20 overrides. Estos vienen del Paso 4 (botón TOP 20 en la UI).
     # Los pisamos sobre el campo `is_top20` del product dict; después se lee
