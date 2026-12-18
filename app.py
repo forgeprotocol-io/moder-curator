@@ -2299,17 +2299,36 @@ def _sanitize_cell(value):
         return "'" + value
     return value
 
-def _precio_ok(v):
-    """True si v es un precio numérico positivo ("84990", "84990.0")."""
+def _precio_num(v):
+    """Lee un precio en cualquiera de los formatos que llegan: 84990, "84990.0",
+    "84990.00" (Shopify), "$84.990" / "84.990" (formato chileno, planillas),
+    "84,990". Devuelve float o None. (18-12-2026: antes "$84.990" no se leía y
+    "84.990" se leía como 84,99.)"""
+    import re as _re
+    t = str(v if v is not None else "").replace("$", "").replace("CLP", "").replace(" ", "").strip()
+    if not t:
+        return None
+    if _re.fullmatch(r"\d{1,3}(\.\d{3})+", t):
+        t = t.replace(".", "")
+    elif _re.fullmatch(r"\d{1,3}(,\d{3})+", t):
+        t = t.replace(",", "")
+    else:
+        t = t.replace(",", "")
     try:
-        return float(str(v).replace(",", "")) > 0
-    except (TypeError, ValueError):
-        return False
+        n = float(t)
+    except ValueError:
+        return None
+    return n if n > 0 else None
+
+
+def _precio_ok(v):
+    """True si v es un precio positivo legible."""
+    return _precio_num(v) is not None
 
 
 def _precio_fmt(v):
     """84990 → "$84.990" (formato CLP que usa el admin)."""
-    return "$" + "{:,}".format(int(round(float(str(v).replace(",", ""))))).replace(",", ".")
+    return "$" + "{:,}".format(int(round(_precio_num(v) or 0))).replace(",", ".")
 
 
 def build_curated_brands_for_ordering(session, country, brand_selection_order=None):
@@ -4085,9 +4104,9 @@ def upload_to_admin():
     Este endpoint respeta los overrides del Paso 4 (brand order, product order,
     tags) si existen en la session. Si no, usa el orden natural de crawl.
 
-    Merge policy: REEMPLAZO COMPLETO por store_id. Si `stores/{id}` ya existe
-    en Firestore, se sobrescribe con el nuevo payload. Confirmado con el user
-    en el checkpoint del 11 abril 2026.
+    Merge policy (18-12-2026): SUMAR, nunca reescribir. Tienda existente: sus
+    datos y sus prendas quedan intactos; solo se agregan las aceptadas nuevas.
+    Tienda nueva: se crea. (Hasta el 18-12 era reemplazo completo del doc.)
     """
     session = load_session()
     country = load_active_country()
@@ -4137,252 +4156,254 @@ def upload_to_admin():
         for p in b["products"]:
             p["is_top20"] = _norm_url(p["url"]) in top20_set
 
-    # Firestore write via firestore_storage helper (already imported).
-    # Uso `_get_db` porque es el handle único que la app ya usa para persistir
-    # session/brands/cache. Si no está inicializado (por ejemplo porque
-    # FIREBASE_SERVICE_ACCOUNT no está en el env), devuelve None y retornamos
-    # un error explícito para que el admin use el flujo manual de Excel.
     try:
         from firestore_storage import _get_db
     except ImportError:
-        return jsonify({
-            "status": "error",
-            "error": "firestore_storage no disponible en esta instancia del robot."
-        }), 500
-
+        return jsonify({"status": "error", "error": "firestore_storage no disponible en esta instancia del robot."}), 500
     db = _get_db()
     if db is None:
-        return jsonify({
-            "status": "error",
-            "error": "Firestore no configurado en el robot. Usa el botón 'Descargar planilla' y súbela manualmente al admin."
-        }), 500
+        return jsonify({"status": "error", "error": "Firestore no configurado en el robot."}), 500
 
-    # Build and write each store. batch para atomicidad.
-    from google.cloud.firestore_v1 import SERVER_TIMESTAMP  # type: ignore
-    batch = db.batch()
-    now_ts = SERVER_TIMESTAMP
-    stores_collection = db.collection("stores")
-
-    # ── Merge policy: REEMPLAZO COMPLETO DE COLECCIÓN POR PAÍS ──
-    #
-    # Fix original (12 abril 2026): borramos TODAS las tiendas del país antes
-    # de escribir las nuevas, para que no queden "fantasma" acumuladas.
-    #
-    # Fix v2 (12 abril 2026, noche): el fix anterior usaba
-    # `stores_collection.where("country", "==", country)` como primera
-    # estrategia. El problema: los stores legacy (creados antes de que el
-    # schema incluyera `country` en el doc) no tienen ese campo, entonces la
-    # query los ignora silenciosamente. No hay excepción, simplemente 0
-    # resultados, y las fantasma sobreviven.
-    #
-    # Nueva estrategia: SIEMPRE hacer scan completo de `stores` y decidir en
-    # cliente cuáles borrar, con criterio inclusivo:
-    #   1. docs con `country == <país activo>` → match explícito
-    #   2. docs cuyo ID termina en `_<país activo>` (convención slug_cl, _ar,
-    #      etc.) → match por naming, aunque no tengan `country` en el doc
-    #
-    # También evitamos borrar los que estamos por reescribir (están en
-    # `_new_store_ids` que construimos antes del scan).
-    #
-    # Nota de seguridad: el delete + set van en el MISMO batch, por lo que
-    # todo es atómico. Si el batch falla, no borramos nada.
-    # Slug generator unificado con admin web (fix 12 abril 2026 noche).
-    # IMPORTANTE: debe ser ASCII-only para coincidir con el algoritmo del
-    # admin web (`makeStoreId` en admin.html), que usa regex /[a-z0-9]/.
-    # Antes acá usábamos `c.isalnum()` (Unicode-aware) y "ANTONIA FLUXÁ" se
-    # convertía en "antonia_fluxá" mientras el admin web generaba
-    # "antonia_flux" — los dos sistemas nunca matcheaban los mismos docs,
-    # y cada upload desde el robot creaba docs paralelos sin sobrescribir
-    # los viejos. Resultado: tiendas fantasma acumuladas para siempre.
+    # ── 18-12-2026: GUARDAR SUMANDO, NUNCA REESCRIBIENDO ─────────────────────
+    # Antes este botón hacía set() sin merge de stores/{id}: borraba la ficha y
+    # la escribía de nuevo solo con la sesión (se perdían la cuenta Business,
+    # logo, redes, posición, etiquetas IA, colores, materiales, y cambiaban los
+    # ids de las prendas → favoritos y vistas rotos). Ahora:
+    #   · Tienda que YA EXISTE: sus datos no se tocan; las prendas que ya estaban
+    #     quedan exactamente igual (id, etiquetas, colores, materiales, ocasiones,
+    #     precio, TOP 20); solo se AGREGAN las aceptadas nuevas, al principio de
+    #     la vitrina (las demás conservan su orden relativo).
+    #   · Tienda NUEVA: se crea, al final del ranking de tiendas.
+    #   · Cada prenda aceptada / rechazada queda en el registro de curaduría
+    #     (curaduria/{storeId}__{slug}); lo rechazado no se vuelve a pedir.
+    # Nunca se borra una tienda ni una prenda: dar de baja es desde el admin.
+    from google.cloud import firestore as _fs  # type: ignore
     import unicodedata as _unicodedata
+
     def _make_store_slug(name, country_code):
-        # 1. Lowercase
-        s = str(name or "").lower()
-        # 2. Normalizar NFKD y quitar marcas combinantes (á→a, ñ→n, etc.)
-        decomposed = _unicodedata.normalize("NFKD", s)
+        # ASCII-only, igual que makeStoreId del admin web (ver CLAUDE.md).
+        s_ = str(name or "").lower()
+        decomposed = _unicodedata.normalize("NFKD", s_)
         ascii_str = "".join(c for c in decomposed if not _unicodedata.combining(c))
-        # 3. Reemplazar cualquier char no-[a-z0-9] por _
-        chars = [c if ("a" <= c <= "z" or "0" <= c <= "9") else "_" for c in ascii_str]
-        slug_raw = "".join(chars).strip("_")
-        # 4. Colapsar múltiples _ consecutivos en uno solo
+        slug_raw = "".join(c if ("a" <= c <= "z" or "0" <= c <= "9") else "_" for c in ascii_str).strip("_")
         while "__" in slug_raw:
             slug_raw = slug_raw.replace("__", "_")
         return f"{slug_raw}_{country_code.lower()}"
 
-    _new_store_ids = set()
-    _new_brand_name_lower_to_id = {}
-    for b in brands:
-        store_id = _make_store_slug(b["name"], country)
-        _new_store_ids.add(store_id)
-        _new_brand_name_lower_to_id[b["name"].strip().lower()] = store_id
+    usuario = f"robot_{uid}"
+    ahora = datetime.utcnow().isoformat(timespec="seconds") + "Z"
+    stores_col = db.collection("stores")
+    import re as _re
+    from google.cloud.firestore_v1.base_query import FieldFilter  # type: ignore
 
-    # Scan completo para detectar docs a borrar. CUATRO criterios (union):
-    #   A. `country == país activo`  → match explícito
-    #   B. doc_id termina en `_<país activo>` y no tiene country → legacy
-    #      con sufijo del mismo país
-    #   C. el `name` del doc coincide (case-insensitive) con una marca que
-    #      estamos reescribiendo, pero el doc_id NO matchea el slug nuevo
-    #      → legacy con slug malformado (ej: "antonia_flux_cl" cuando el
-    #      nuevo es "antonia_fluxa_cl")
-    #   D. **Criterio huérfano absoluto** (agregado 12 abril noche 2):
-    #      doc NO tiene `country` field Y doc_id NO termina en ningún sufijo
-    #      de país conocido (`_ar|_cl|_co|_mx|_es`). Son docs de un schema
-    #      muy viejo (antes de que hubiera convención de país) que quedaron
-    #      colgados para siempre — ej: `manto-silvestre`, `carolina-flores`,
-    #      `arde`, `parsome`. Estos NO pertenecen a ningún país, son tests
-    #      históricos. Los borramos en cualquier upload que tenga country.
-    KNOWN_COUNTRY_SUFFIXES = ("_ar", "_cl", "_co", "_mx", "_es")
-    # Sufijos de los OTROS países — se usan para no borrar tiendas ajenas al
-    # país que estamos subiendo (ver el fix del criterio C, más abajo).
-    OTHER_COUNTRY_SUFFIXES = tuple(
-        suf for suf in KNOWN_COUNTRY_SUFFIXES if suf != f"_{country.lower()}"
-    )
-    stores_to_delete = []
-    country_lower = country.lower()
-    country_suffix = f"_{country_lower}"
-    scanned = 0
+    def _link_ok(u):
+        return str(u or "").lower().startswith(("https://", "http://"))
+
+    def _host(u):
+        from urllib.parse import urlparse
+        try:
+            return urlparse(str(u)).netloc.lower().removeprefix("www.")
+        except Exception:
+            return ""
+
+    def _nombre_norm(n):
+        d = _unicodedata.normalize("NFKD", str(n or "").lower())
+        return "".join(c for c in d if c.isalnum() and not _unicodedata.combining(c))
+
+    def _doc_curaduria(store_id, slug):
+        # Igual que docId() de functions/src/curaduria.ts.
+        return _re.sub(r"[/#?\[\]*]", "_", f"{store_id}__{slug}")[:400]
+
+    def _prenda(p, pid):
+        tags_clean = [str(t).strip() for t in (p.get("tags") or []) if str(t).strip()][:4]
+        t6 = tags_clean + [""] * (6 - len(tags_clean))
+        out = {"id": pid, "url": p.get("url", ""), "imageURL": p.get("image_url", "") if _link_ok(p.get("image_url")) else "",
+               "title": p.get("title", ""), "country": country, "isTop20": bool(p.get("is_top20")), "isTrend": bool(p.get("is_trend")),
+               "category": p.get("category", ""), "tag1": t6[0], "tag2": t6[1], "tag3": t6[2], "tag4": t6[3], "tag5": "", "tag6": "",
+               "tags": tags_clean}
+        if _precio_ok(p.get("price")):
+            out["price"] = _precio_fmt(p.get("price"))
+        return out
+
+    # Tiendas que ya existen: para reconocer una marca aunque su nombre en el
+    # robot no sea idéntico (se busca por id, por nombre normalizado y por el
+    # dominio de sus prendas). Así no se crean tiendas duplicadas.
+    existentes_info = {}
+    rangos = []
     try:
-        for existing_doc in stores_collection.stream():
-            scanned += 1
-            doc_id = existing_doc.id
-            if doc_id in _new_store_ids:
-                continue  # exact id match — va a ser reescrito, skip
-
-            data = existing_doc.to_dict() or {}
-            doc_country = data.get("country", "")
-            doc_name = str(data.get("name", "")).strip()
-            doc_name_lower = doc_name.lower()
-
-            # ¿Este doc pertenece claramente a OTRO país? Dos señales:
-            #   · declara un `country` distinto al que estamos subiendo, o
-            #   · no declara país pero su ID lleva el sufijo de otro país.
-            # Se calcula acá arriba porque el criterio C lo necesita.
-            es_de_otro_pais = bool(doc_country and doc_country != country) or (
-                not doc_country and doc_id.endswith(OTHER_COUNTRY_SUFFIXES)
-            )
-
-            # Criterio C: match por nombre (resuelve slugs inconsistentes).
-            #
-            # Fix 30-08-2026: este criterio se evalúa ANTES que los demás y
-            # antes NO miraba el país. Una tienda de otro país con el mismo
-            # nombre de marca —`cassiopea_ar` con country=AR mientras subimos
-            # CL— se borraba acá y nunca llegaba a la comprobación del final
-            # que la habría salvado ("docs de otro país → NO tocar").
-            # No estaba disparando porque solo CL tiene marcas cargadas; habría
-            # disparado el día que se abra el segundo país, con cualquier marca
-            # que venda en ambos.
-            # Ahora el match por nombre solo borra si el doc NO es de otro país.
-            if doc_name_lower in _new_brand_name_lower_to_id and not es_de_otro_pais:
-                stores_to_delete.append(doc_id)
+        for d in stores_col.select(["name", "products", "curationRank", "country"]).stream():
+            x = d.to_dict() or {}
+            if x.get("country") and x.get("country") != country:
                 continue
-
-            # Criterio A: country explícito
-            if doc_country == country:
-                stores_to_delete.append(doc_id)
-                continue
-
-            # Criterio B: legacy con sufijo del país activo y sin country field
-            if not doc_country and doc_id.endswith(country_suffix):
-                stores_to_delete.append(doc_id)
-                continue
-
-            # Criterio D: huérfano absoluto (sin country + sin ningún sufijo
-            # de país conocido) → legacy inequívoco → borrar.
-            if not doc_country and not any(
-                doc_id.endswith(suf) for suf in KNOWN_COUNTRY_SUFFIXES
-            ):
-                stores_to_delete.append(doc_id)
-                continue
-
-            # Docs de otro país (ej: country=AR mientras subimos CL) → NO tocar
-    except Exception as _list_err:
-        # Si el scan completo falla (inusual), abortamos el delete para no
-        # borrar algo que no deberíamos. El upload sigue pero solo sobrescribe.
-        print(f"⚠️ [upload_to_admin] stores scan falló, abortando delete-sweep: {_list_err}")
-        stores_to_delete = []
-
-    # Fix (08-11-2026) — la fundadora: subir al admin NUNCA borra tiendas;
-    # solo agrega o actualiza. Eliminar es manual, desde el admin. Ademas,
-    # borrar una tienda ahora borra su cuenta Business (trigger onStoreDeleted),
-    # asi que este barrido podia eliminar marcas con cuenta (ej. La Côt, creada
-    # a mano). Se calcula y se informa en el log, pero no se borra nada.
-    if stores_to_delete:
-        print(f"ℹ️ [upload_to_admin] {len(stores_to_delete)} tienda(s) del país no venían en la subida; se CONSERVAN: {stores_to_delete[:10]}")
-    stores_to_delete = []
-
-    print(
-        f"🗑️  [upload_to_admin] país={country} scanned={scanned} "
-        f"reescribir={len(_new_store_ids)} borrar={len(stores_to_delete)} "
-        f"ids_a_borrar={stores_to_delete[:10]}"
-    )
-
-    written_stores = []
-    total_products = 0
-    for brand_idx, b in enumerate(brands, start=1):
-        brand_name = b["name"]
-        # store_id estable generado con el mismo helper que usamos arriba
-        # (ASCII-only, coincidente con admin web).
-        store_id = _make_store_slug(brand_name, country)
-
-        products_payload = []
-        for pos_in_brand, p in enumerate(b["products"], start=1):
-            tags_clean = [str(t).strip() for t in (p.get("tags") or []) if str(t).strip()]
-            # Pad tags a 4 posiciones para un schema consistente
-            while len(tags_clean) < 4:
-                tags_clean.append("")
-
-            products_payload.append({
-                "id": f"{store_id}_p{pos_in_brand}",
-                "url": p.get("url", ""),
-                "imageURL": p.get("image_url", ""),
-                "title": p.get("title", ""),
-                "order": pos_in_brand,          # orden del producto dentro del store
-                "country": country,
-                # isTop20 viene del override del Paso 4 (session["product_top20_overrides"]).
-                # Aplicado arriba sobre p["is_top20"] antes del loop.
-                "isTop20": bool(p.get("is_top20")),
-                "isTrend": bool(p.get("is_trend")),
-                "category": p.get("category", ""),
-                "tag1": tags_clean[0],
-                "tag2": tags_clean[1],
-                "tag3": tags_clean[2],
-                "tag4": tags_clean[3],
-                "tags": [t for t in tags_clean if t],
-                # 08-11-2026: el precio del crawl ahora sí llega a la tienda.
-                **({"price": _precio_fmt(p.get("price"))} if _precio_ok(p.get("price")) else {}),
-            })
-
-        store_doc = {
-            "name": brand_name,
-            "products": products_payload,
-            "isActive": True,
-            "order": brand_idx,                 # rank de la marca (importancia)
-            "country": country,
-            "updatedAt": now_ts,
-            "updatedBy": f"robot_{uid}",
-        }
-
-        doc_ref = stores_collection.document(store_id)
-        # Merge policy: reemplazo completo del doc (set sin merge).
-        # Si existe, se sobrescribe. Si no, se crea.
-        batch.set(doc_ref, store_doc)
-        written_stores.append(store_id)
-        total_products += len(products_payload)
-
-    try:
-        batch.commit()
+            hosts = {_host(p.get("url")) for p in (x.get("products") or []) if isinstance(p, dict)} - {""}
+            existentes_info[d.id] = {"nombre": _nombre_norm(x.get("name")), "hosts": hosts}
+            try:
+                r_ = int(x.get("curationRank") or 0)
+                if r_ < 9999:
+                    rangos.append(r_)
+            except (TypeError, ValueError):
+                pass
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({
-            "status": "error",
-            "error": f"Firestore batch commit falló: {str(e)[:200]}"
-        }), 500
+        return jsonify({"status": "error", "error": f"No se pudo leer las tiendas de MODÈR: {str(e)[:120]}"}), 500
+    siguiente_rank = [max(rangos or [0]) + 1]
+
+    def _tienda_de(nombre, urls):
+        sid = _make_store_slug(nombre, country)
+        if sid in existentes_info:
+            return sid
+        nn = _nombre_norm(nombre)
+        hs = {_host(u) for u in urls} - {""}
+        for k, v in existentes_info.items():
+            if (nn and v["nombre"] == nn) or (hs and hs & v["hosts"]):
+                return k
+        return sid
+
+    # Lo que se decidió EN ESTA SESIÓN (no lo que venía de una planilla anterior:
+    # eso podría devolver al Showroom prendas que el admin ya dio de baja).
+    aceptadas_sesion = {_norm_url(p.get("product_url", "")) for p in session.get("accepted", [])}
+    cache_por_url = {_norm_url(cp.get("product_url", "")): cp for cp in (_get_cached_products(country) or [])}
+    rechazadas_por_marca = {}
+    for u in session.get("rejected", []) or []:
+        cp = cache_por_url.get(_norm_url(u))
+        if cp and str(cp.get("brand", "")).strip():
+            rechazadas_por_marca.setdefault(str(cp.get("brand")).strip(), []).append(cp)
+
+    def _registrar(store_id, store_name, decisiones):
+        """decisiones: slug → (estado, url, titulo, foto, precio). Nunca pisa una
+        decisión ya tomada, salvo «por curar» → decisión, y una aceptada de esta sesión."""
+        if not decisiones:
+            return
+        refs = {sl: db.collection("curaduria").document(_doc_curaduria(store_id, sl)) for sl in decisiones}
+        previos = {d.id: (d.to_dict() or {}) for d in db.get_all(list(refs.values())) if d.exists}
+        lote, k = db.batch(), 0
+        for sl, (estado, url, titulo, foto, precio) in decisiones.items():
+            r = refs[sl]
+            ev = {"estado": estado, "el": ahora, "por": usuario, "origen": f"{estado} en el robot curador"}
+            previo = previos.get(r.id)
+            if previo is None:
+                lote.set(r, {"storeId": store_id, "storeName": store_name, "slug": sl, "url": url, "titulo": titulo,
+                             "foto": foto if _link_ok(foto) else "", "precio": _precio_fmt(precio) if _precio_ok(precio) else "",
+                             "plataforma": "", "estado": estado, "detectadaEl": ahora, "decididaEl": ahora, "decididaPor": usuario,
+                             "historial": [ev]})
+            elif previo.get("estado") == "por_curar" or (estado == "aceptada" and previo.get("estado") != "aceptada"):
+                # «por curar» → decisión; o una prenda aceptada A PROPÓSITO en esta sesión.
+                lote.update(r, {"estado": estado, "decididaEl": ahora, "decididaPor": usuario, "historial": _fs.ArrayUnion([ev])})
+            else:
+                continue   # lo decidido se respeta (un rechazo nunca pisa una aceptada)
+            k += 1
+            if k % 400 == 0:
+                lote.commit(); lote = db.batch()
+        lote.commit()
+        marca_ref = db.collection("curaduria_tiendas").document(store_id)
+        if marca_ref.get().exists:   # si no hay registro aún, lo arma el vigilante respetando esto
+            cuenta = {"por_curar": 0, "aceptada": 0, "rechazada": 0, "retirada": 0}
+            for d in db.collection("curaduria").where(filter=FieldFilter("storeId", "==", store_id)).select(["estado"]).stream():
+                e_ = (d.to_dict() or {}).get("estado", "")
+                cuenta[e_] = cuenta.get(e_, 0) + 1
+            marca_ref.set({"porCurar": cuenta["por_curar"], "aceptadas": cuenta["aceptada"], "rechazadas": cuenta["rechazada"],
+                           "retiradas": cuenta["retirada"], "ultimaCuraduria": ahora, "ultimaCuraduriaPor": usuario}, merge=True)
+
+    resumen = {"nuevas": 0, "actualizadas": 0, "agregadas": 0, "sin_cambios": 0, "omitidas": 0}
+    written_stores = []
+    tiendas_tocadas = {}   # store_id → nombre (para registrar rechazos)
+    for b in brands:
+        nombre = str(b.get("name", "")).strip()
+        if not nombre or nombre.lower() == "desconocida":
+            continue
+        prods_robot = [p for p in b["products"]
+                       if _link_ok(p.get("url")) and _norm_url(p.get("url", "")) in aceptadas_sesion]
+        if not prods_robot:
+            continue
+        sin_slug = [p for p in prods_robot if not _slug_de_url(p.get("url", ""))]
+        resumen["omitidas"] += len(sin_slug)
+        prods_robot = [p for p in prods_robot if _slug_de_url(p.get("url", ""))]
+        store_id = _tienda_de(nombre, [p.get("url") for p in prods_robot])
+        ref = stores_col.document(store_id)
+        rank_nuevo = siguiente_rank[0]
+
+        @_fs.transactional
+        def _guardar(tx, ref=ref, store_id=store_id, nombre=nombre, prods_robot=prods_robot, rank_nuevo=rank_nuevo):
+            snap = ref.get(transaction=tx)
+            base = int(time.time() * 1000)
+            if not snap.exists:
+                productos, vistos = [], set()
+                for i, p in enumerate(prods_robot):
+                    sl = _slug_de_url(p.get("url", ""))
+                    if sl in vistos:
+                        continue
+                    vistos.add(sl)
+                    productos.append(_prenda(p, f"{store_id}_c{base}_{i}"))
+                for n, p in enumerate(productos, start=1):
+                    p["order"] = n
+                tx.set(ref, {"name": nombre, "products": productos, "isActive": True, "country": country,
+                             "curationRank": rank_nuevo, "order": rank_nuevo,
+                             "createdAt": _fs.SERVER_TIMESTAMP, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": usuario})
+                return "nueva", len(productos)
+            actuales = list((snap.to_dict() or {}).get("products") or [])
+            ya = {_slug_de_url(p.get("url", "")) for p in actuales}
+            nuevos, vistos = [], set()
+            for i, p in enumerate(prods_robot):
+                sl = _slug_de_url(p.get("url", ""))
+                if sl in ya or sl in vistos:
+                    continue          # ya estaba: queda exactamente como está
+                vistos.add(sl)
+                nuevos.append(_prenda(p, f"{store_id}_c{base}_{i}"))
+            if not nuevos:
+                return "sin_cambios", 0
+            # Las nuevas van primero (order 1..k). Las que ya estaban no se reordenan:
+            # solo su número de posición se corre en k, así conservan su orden relativo.
+            k_ = len(nuevos)
+            for n, p in enumerate(nuevos, start=1):
+                p["order"] = n
+            for p in actuales:
+                o = p.get("order")
+                if isinstance(o, (int, float)) and not isinstance(o, bool):
+                    p["order"] = o + k_
+            # update() solo de estos tres campos: el resto de la ficha no se toca.
+            tx.update(ref, {"products": nuevos + actuales, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": usuario})
+            return "actualizada", k_
+
+        try:
+            tipo, n = _guardar(db.transaction())
+        except Exception as e:
+            log_error_to_firestore("upload_to_admin", str(e)[:300], {"store": store_id})
+            return jsonify({"status": "error", "error": f"No se pudo guardar {nombre}. Las tiendas anteriores quedaron guardadas; intenta de nuevo.",
+                            "resumen": resumen}), 500
+        if tipo == "nueva":
+            siguiente_rank[0] += 1
+            existentes_info[store_id] = {"nombre": _nombre_norm(nombre), "hosts": {_host(p.get("url")) for p in prods_robot} - {""}}
+        resumen["nuevas" if tipo == "nueva" else "actualizadas" if tipo == "actualizada" else "sin_cambios"] += 1
+        resumen["agregadas"] += n
+        written_stores.append(store_id)
+        tiendas_tocadas[store_id] = nombre
+        try:
+            _registrar(store_id, nombre, {_slug_de_url(p.get("url", "")): ("aceptada", p.get("url", ""), p.get("title", ""), p.get("image_url", ""), p.get("price", ""))
+                                          for p in prods_robot})
+        except Exception as e:
+            log_error_to_firestore("upload_to_admin_registro", str(e)[:300], {"store": store_id})
+
+    # Rechazos de esta sesión: se registran en la tienda que les corresponde
+    # (aunque de esa marca no se haya aceptado nada), si la tienda existe en MODÈR.
+    for marca, cps in rechazadas_por_marca.items():
+        urls = [cp.get("product_url", "") for cp in cps]
+        store_id = _tienda_de(marca, urls)
+        if store_id not in existentes_info:
+            continue
+        dec = {}
+        for cp in cps:
+            sl = _slug_de_url(cp.get("product_url", ""))
+            if sl and _norm_url(cp.get("product_url", "")) not in aceptadas_sesion:
+                dec[sl] = ("rechazada", cp.get("product_url", ""), cp.get("name", ""), cp.get("image_url", ""), cp.get("price", ""))
+        try:
+            _registrar(store_id, tiendas_tocadas.get(store_id, marca), dec)
+        except Exception as e:
+            log_error_to_firestore("upload_to_admin_rechazos", str(e)[:300], {"store": store_id})
 
     return jsonify({
         "status": "ok",
         "stores": len(written_stores),
-        "products": total_products,
+        "products": resumen["agregadas"],
+        "resumen": resumen,
         "store_ids": written_stores,
     })
 
@@ -4493,24 +4514,21 @@ def guardar_tienda(store_id):
                 continue
             p = {"id": f"{store_id}_c{base}_{i}", "url": it["url"], "imageURL": it["foto"] if _link_ok(it["foto"]) else "",
                  "title": it["titulo"], "country": pais, "isTop20": False, "isTrend": dec[slug] == "tendencia",
-                 "category": "", "tag1": "", "tag2": "", "tag3": "", "tag4": "", "tags": []}
+                 "category": "", "tag1": "", "tag2": "", "tag3": "", "tag4": "", "tag5": "", "tag6": "", "tags": []}
             digitos = "".join(ch for ch in str(it.get("precio") or "") if ch.isdigit())
             if digitos and int(digitos) > 0:
                 p["price"] = _precio_fmt(digitos)
             nuevos.append(p)
         if nuevos:
-            # Las nuevas van primero. Las que ya estaban conservan su orden relativo
-            # (se ordenan por su `order` actual antes de renumerar).
-            def _ord(p):
-                try:
-                    return float(p.get("order"))
-                except (TypeError, ValueError):
-                    return float("inf")
-            actuales.sort(key=_ord)
-            productos = nuevos + actuales
-            for n, p in enumerate(productos, start=1):
+            # Las nuevas van primero (order 1..k). Las que ya estaban no se reordenan:
+            # su número de posición se corre en k y conservan su orden relativo.
+            for n, p in enumerate(nuevos, start=1):
                 p["order"] = n
-            tx.update(store_ref, {"products": productos, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": f"robot_{usuario}"})
+            for p in actuales:
+                o = p.get("order")
+                if isinstance(o, (int, float)) and not isinstance(o, bool):
+                    p["order"] = o + len(nuevos)
+            tx.update(store_ref, {"products": nuevos + actuales, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": f"robot_{usuario}"})
         rech = 0
         for slug, ref in validas.items():
             v = dec[slug]

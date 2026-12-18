@@ -262,7 +262,7 @@
             <div class="footer-note">Los cambios se guardan automáticamente al reordenar o editar.</div>
             <a href="/" class="btn btn-secondary">Cancelar</a>
             <button class="btn btn-secondary" onclick="saveAndDownload(this)">📥 Descargar planilla</button>
-            <button class="btn btn-primary" onclick="saveAndUpload(this)">☁️ Subir al admin</button>
+            <button class="btn btn-primary" onclick="saveAndUpload(this)">☁️ Guardar en MODÈR</button>
         </div>
     </div>
     {% endif %}
@@ -419,17 +419,18 @@
         }
 
         async function saveAndUpload(btn) {
-            if (!confirm('Esto va a REEMPLAZAR las marcas actuales en el admin con las que acabas de curar. ¿Continuar?')) return;
+            if (!confirm('Se guardan en MODÈR las prendas aceptadas.\n\nTiendas nuevas: se crean.\nTiendas que ya existen: solo se agregan las prendas nuevas; sus datos y las prendas que ya estaban no cambian.\n\n¿Continuar?')) return;
             const originalText = btn.textContent;
             btn.disabled = true;
             btn.textContent = 'Guardando...';
             try {
                 await saveOrder();
-                btn.textContent = 'Subiendo al admin...';
+                btn.textContent = 'Guardando en MODÈR...';
                 const resp = await fetch('/upload_to_admin', { method: 'POST' });
                 const data = await resp.json();
                 if (data.status !== 'ok') throw new Error(data.error || 'Error al subir');
-                showToast('Listo: ' + data.stores + ' tiendas, ' + data.products + ' productos en el admin');
+                const r = data.resumen || {};
+                showToast('Listo: ' + (r.nuevas || 0) + ' tienda(s) nueva(s), ' + (r.actualizadas || 0) + ' con prendas agregadas, ' + data.products + ' prenda(s) agregada(s)');
                 btn.textContent = originalText;
                 btn.disabled = false;
             } catch (e) {
