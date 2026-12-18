@@ -78,6 +78,9 @@ def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if not flask_session.get("logged_in"):
+            # 18-12-2026: si venía del admin a curar una tienda, vuelve ahí al entrar.
+            if request.method == "GET" and request.path.startswith("/tienda/"):
+                flask_session["volver_a"] = request.path
             return redirect(url_for("login_page"))
         return f(*args, **kwargs)
     return decorated
@@ -105,6 +108,17 @@ def _csrf_origin_guard():
             from urllib.parse import urlparse
             if urlparse(origin).netloc != request.host:
                 return ("Origen no permitido (CSRF).", 403)
+
+# Cabeceras de seguridad (13-12-2026): solo https, nadie mete el curador en un
+# iframe, el navegador no adivina tipos de archivo, y no se indexa en buscadores.
+@app.after_request
+def _cabeceras_seguridad(resp):
+    resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
+    return resp
 
 # ─── Config ──────────────────────────────────────────────────────────────
 # Persistent disk on Render (survives redeploys), fallback to local dir
@@ -2877,6 +2891,8 @@ def parse_previous_spreadsheet(file_path):
 
 # ─── Health Check & Monitoring ─────────────────────────────────────────
 
+_ultimo_ping_health = 0.0
+
 @app.route("/health")
 def health_check():
     """Health check for Render. Basic status for unauthenticated, details for logged-in."""
@@ -2887,11 +2903,15 @@ def health_check():
     # Firestore connectivity (always check — affects Render health)
     try:
         db = _get_db_safe()
-        if db:
+        global _ultimo_ping_health
+        if db and _t.time() - _ultimo_ping_health > 300:
+            # 13-12-2026: /health es público → antes CADA llamada escribía en
+            # Firestore (alguien podía inflar el costo). Ahora máx. 1 vez cada 5 min.
             db.collection("curator").document("_healthcheck").set({
                 "last_ping": datetime.now().isoformat()
             })
-        else:
+            _ultimo_ping_health = _t.time()
+        elif not db:
             status["status"] = "degraded"
     except Exception:
         status["status"] = "degraded"
@@ -2960,18 +2980,57 @@ def login_page():
     return render_template("login.html")
 
 
+# ─── Límite de intentos de login (13-12-2026, auditoría de seguridad) ────────
+# Antes se podían probar contraseñas sin fin. Ahora: máximo 5 fallos en 15 min
+# por IP y también por usuario; al pasarse, espera 15 min. Gunicorn corre con
+# 1 worker (Procfile), así que el contador en memoria es exacto.
+import threading as _th, time as _time
+_LOGIN_FALLOS = {}
+_LOGIN_LOCK = _th.Lock()
+_LOGIN_MAX, _LOGIN_VENTANA = 5, 15 * 60
+
+def _ip_cliente():
+    return (request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or request.remote_addr or "?")[:64]
+
+def _login_bloqueado(claves):
+    ahora = _time.time()
+    with _LOGIN_LOCK:
+        for k in claves:
+            _LOGIN_FALLOS[k] = [t for t in _LOGIN_FALLOS.get(k, []) if ahora - t < _LOGIN_VENTANA]
+            if len(_LOGIN_FALLOS[k]) >= _LOGIN_MAX:
+                return True
+    return False
+
+def _login_fallo(claves):
+    with _LOGIN_LOCK:
+        for k in claves:
+            _LOGIN_FALLOS.setdefault(k, []).append(_time.time())
+        if len(_LOGIN_FALLOS) > 5000:   # que no crezca sin fin
+            _LOGIN_FALLOS.clear()
+
+
 @app.route("/login", methods=["POST"])
 def login_action():
     data = request.get_json(silent=True) or {}
-    username = data.get("username", "").strip()
-    password = data.get("password", "")
+    username = str(data.get("username", "")).strip()[:64]
+    password = str(data.get("password", ""))[:256]
+    claves = ["ip:" + _ip_cliente(), "u:" + username.lower()]
+    if _login_bloqueado(claves):
+        return jsonify({"status": "error", "error": "Demasiados intentos. Espera 15 minutos."}), 429
 
     if username in USERS and check_password_hash(USERS[username], password):
+        with _LOGIN_LOCK:
+            for k in claves: _LOGIN_FALLOS.pop(k, None)
+        volver = flask_session.get("volver_a", "")
+        flask_session.clear()   # sesión nueva al entrar (evita fijación de sesión)
+        if volver:
+            flask_session["volver_a"] = volver
         flask_session["logged_in"] = True
         flask_session["username"] = username
         # Clear in-memory session cache so fresh data is loaded
         invalidate_session_cache(username)
         return jsonify({"status": "ok"})
+    _login_fallo(claves)
     return jsonify({"status": "error", "error": "Usuario o contraseña incorrectos"}), 401
 
 
@@ -2998,6 +3057,9 @@ def select_country():
 @app.route("/")
 @login_required
 def index():
+    volver = flask_session.pop("volver_a", "")
+    if volver.startswith("/tienda/") and "//" not in volver:
+        return redirect(volver)
     country = load_active_country()
     if not country:
         return render_template("index.html",
@@ -4323,6 +4385,154 @@ def upload_to_admin():
         "products": total_products,
         "store_ids": written_stores,
     })
+
+
+# ═════════════════════════════════════════════════════════════════════════
+# CURAR UNA TIENDA QUE YA ESTÁ EN MODÈR (18-12-2026)
+# ═════════════════════════════════════════════════════════════════════════
+# El vigilante diario (Cloud Functions) anota en `curaduria/{storeId}__{slug}`
+# las prendas que la tienda publicó y MODÈR no curó (estado «por_curar»). El
+# admin abre /tienda/<storeId> y acá se ven SOLO esas: sin crawl, sin planilla
+# anterior y sin Excel. Al guardar:
+#   · las aceptadas se AGREGAN a stores/{storeId}.products (al principio de la
+#     vitrina). No se toca nada más de la ficha ni de lo ya curado.
+#   · cada decisión queda en el registro (estado + historial con quién y cuándo).
+#     Lo rechazado no se vuelve a pedir nunca.
+# No pasa por la sesión del robot ni por «Subir al admin».
+
+def _slug_de_url(u):
+    from urllib.parse import urlparse, unquote
+    try:
+        return unquote(urlparse(str(u)).path).rstrip("/").split("/")[-1].lower()
+    except Exception:
+        return ""
+
+def _store_id_valido(store_id):
+    import re as _re
+    return bool(_re.fullmatch(r"[a-z0-9_]{2,80}", store_id or ""))
+
+def _por_curar(db, store_id):
+    from google.cloud.firestore_v1.base_query import FieldFilter  # type: ignore
+    q = (db.collection("curaduria")
+         .where(filter=FieldFilter("storeId", "==", store_id))
+         .where(filter=FieldFilter("estado", "==", "por_curar")))
+    out = []
+    for d in q.stream():
+        x = d.to_dict() or {}
+        out.append({"id": d.id, "slug": x.get("slug", ""), "url": x.get("url", ""), "titulo": x.get("titulo", ""),
+                    "foto": x.get("foto", ""), "precio": x.get("precio", ""), "detectadaEl": x.get("detectadaEl", "")})
+    out.sort(key=lambda x: str(x.get("detectadaEl", "")), reverse=True)
+    return out
+
+
+@app.route("/tienda/<store_id>")
+@login_required
+def curar_tienda(store_id):
+    if not _store_id_valido(store_id):
+        return ("Tienda no válida.", 400)
+    db = _get_db_safe()
+    if db is None:
+        return ("Firestore no está configurado en el robot.", 500)
+    s = db.collection("stores").document(store_id).get()
+    if not s.exists:
+        return ("Esa tienda no existe en MODÈR.", 404)
+    items = _por_curar(db, store_id)
+    return render_template("tienda.html", store_id=store_id,
+                           store_name=(s.to_dict() or {}).get("name") or store_id,
+                           items=[{k: i[k] for k in ("slug", "url", "titulo", "foto", "precio")} for i in items])
+
+
+@app.route("/tienda/<store_id>/guardar", methods=["POST"])
+@login_required
+def guardar_tienda(store_id):
+    if not _store_id_valido(store_id):
+        return jsonify({"status": "error", "error": "Tienda no válida."}), 400
+    db = _get_db_safe()
+    if db is None:
+        return jsonify({"status": "error", "error": "Firestore no está configurado en el robot."}), 500
+    data = request.get_json(silent=True) or {}
+    dec = data.get("decisiones") or {}
+    if not isinstance(dec, dict) or not dec:
+        return jsonify({"status": "error", "error": "No hay decisiones."}), 400
+    dec = {str(k)[:300]: str(v) for k, v in list(dec.items())[:1000] if str(v) in ("aceptada", "tendencia", "rechazada")}
+
+    # Solo se decide sobre prendas que de verdad están por curar en esta tienda.
+    pendientes = {i["slug"]: i for i in _por_curar(db, store_id)}
+    dec = {k: v for k, v in dec.items() if k in pendientes}
+    if not dec:
+        return jsonify({"status": "error", "error": "Esas prendas ya no están por curar."}), 409
+
+    from google.cloud import firestore as _fs  # type: ignore
+    usuario = get_user_id()
+    ahora = datetime.utcnow().isoformat(timespec="seconds") + "Z"
+    store_ref = db.collection("stores").document(store_id)
+    fichas = {slug: db.collection("curaduria").document(pendientes[slug]["id"]) for slug in dec}
+
+    def _link_ok(u):
+        return str(u or "").lower().startswith(("https://", "http://"))
+
+    # Una sola transacción: las prendas aceptadas entran a la tienda Y cada decisión
+    # queda en el registro, o no pasa nada. Solo se decide sobre fichas que siguen
+    # «por curar» (un doble clic o el vigilante no pueden contar dos veces).
+    @_fs.transactional
+    def _guardar(tx):
+        snap = store_ref.get(transaction=tx)
+        vivas = {d.id: d for d in db.get_all(list(fichas.values()), transaction=tx)}
+        validas = {slug: ref for slug, ref in fichas.items()
+                   if vivas.get(ref.id) is not None and vivas[ref.id].exists
+                   and (vivas[ref.id].to_dict() or {}).get("estado") == "por_curar"}
+        datos = snap.to_dict() or {}
+        actuales = list(datos.get("products") or [])
+        ya = {_slug_de_url(p.get("url", "")) for p in actuales}
+        pais = datos.get("country") or "CL"
+        base = int(time.time() * 1000)
+        nuevos = []
+        for i, slug in enumerate(validas):
+            it = pendientes[slug]
+            if dec[slug] == "rechazada" or slug in ya or not _link_ok(it["url"]):
+                continue
+            p = {"id": f"{store_id}_c{base}_{i}", "url": it["url"], "imageURL": it["foto"] if _link_ok(it["foto"]) else "",
+                 "title": it["titulo"], "country": pais, "isTop20": False, "isTrend": dec[slug] == "tendencia",
+                 "category": "", "tag1": "", "tag2": "", "tag3": "", "tag4": "", "tags": []}
+            digitos = "".join(ch for ch in str(it.get("precio") or "") if ch.isdigit())
+            if digitos and int(digitos) > 0:
+                p["price"] = _precio_fmt(digitos)
+            nuevos.append(p)
+        if nuevos:
+            # Las nuevas van primero. Las que ya estaban conservan su orden relativo
+            # (se ordenan por su `order` actual antes de renumerar).
+            def _ord(p):
+                try:
+                    return float(p.get("order"))
+                except (TypeError, ValueError):
+                    return float("inf")
+            actuales.sort(key=_ord)
+            productos = nuevos + actuales
+            for n, p in enumerate(productos, start=1):
+                p["order"] = n
+            tx.update(store_ref, {"products": productos, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": f"robot_{usuario}"})
+        rech = 0
+        for slug, ref in validas.items():
+            v = dec[slug]
+            estado = "rechazada" if v == "rechazada" else "aceptada"
+            rech += estado == "rechazada"
+            origen = ("rechazada en el robot curador" if estado == "rechazada"
+                      else "aceptada como tendencia en el robot curador" if v == "tendencia" else "aceptada en el robot curador")
+            tx.update(ref, {"estado": estado, "decididaEl": ahora, "decididaPor": f"robot_{usuario}",
+                            "historial": _fs.ArrayUnion([{"estado": estado, "el": ahora, "por": f"robot_{usuario}", "origen": origen}])})
+        if validas:
+            tx.set(db.collection("curaduria_tiendas").document(store_id), {
+                "porCurar": _fs.Increment(-len(validas)), "aceptadas": _fs.Increment(len(validas) - rech),
+                "rechazadas": _fs.Increment(rech), "ultimaCuraduria": ahora, "ultimaCuraduriaPor": f"robot_{usuario}",
+            }, merge=True)
+        return len(nuevos), rech
+
+    try:
+        agregadas, rechazadas = _guardar(db.transaction())
+    except Exception as e:
+        log_error_to_firestore("guardar_tienda", str(e)[:300], {"store": store_id})
+        return jsonify({"status": "error", "error": "No se pudo guardar. No se cambió nada; intenta de nuevo."}), 500
+    return jsonify({"status": "ok", "agregadas": agregadas, "rechazadas": rechazadas})
 
 @app.route("/cancel-curation", methods=["POST"])
 @login_required

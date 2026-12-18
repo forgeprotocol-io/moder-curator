@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#fafafa">
+    <title>MODÈR Curator — {{ store_name }}</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #fafafa; color: #1c1c1e; min-height: 100vh; }
+        .top { position: sticky; top: 0; z-index: 5; background: rgba(250,250,250,.96); backdrop-filter: blur(8px); border-bottom: 1px solid #e6e6e6; padding: 14px max(20px, env(safe-area-inset-left)); }
+        .top-in { max-width: 1200px; margin: 0 auto; display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+        .marca { font-family: 'Times New Roman', serif; font-size: 22px; letter-spacing: 3px; }
+        .sub { font-size: 12px; color: #888; margin-top: 2px; }
+        .acciones { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .btn { padding: 11px 18px; border-radius: 24px; font-size: 13px; font-weight: 600; cursor: pointer; border: 1.5px solid #ddd; background: #fff; color: #1c1c1e; text-decoration: none; touch-action: manipulation; }
+        .btn-primary { background: #1c1c1e; color: #fff; border-color: #1c1c1e; }
+        .btn:disabled { opacity: .45; cursor: default; }
+        .wrap { max-width: 1200px; margin: 0 auto; padding: 22px max(20px, env(safe-area-inset-left)) 80px; }
+        .nota { font-size: 13px; color: #666; line-height: 1.5; max-width: 80ch; margin-bottom: 20px; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 18px; }
+        .card { background: #fff; border: 2px solid transparent; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+        .card.aceptada { border-color: #2e7d4f; }
+        .card.tendencia { border-color: #b8860b; }
+        .card.rechazada { opacity: .45; }
+        .foto { width: 100%; aspect-ratio: 4/5; object-fit: contain; background: #fff; display: block; }
+        .info { padding: 10px 12px 4px; font-size: 13px; line-height: 1.35; flex: 1; }
+        .info a { color: inherit; text-decoration: none; }
+        .precio { color: #8A8175; margin-top: 3px; }
+        .botones { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; padding: 10px 12px 12px; }
+        .botones button { padding: 8px 0; border-radius: 8px; border: 1px solid #ddd; background: #fff; font-size: 12px; cursor: pointer; touch-action: manipulation; }
+        .card.aceptada .b-acc { background: #2e7d4f; color: #fff; border-color: #2e7d4f; }
+        .card.tendencia .b-ten { background: #b8860b; color: #fff; border-color: #b8860b; }
+        .card.rechazada .b-rec { background: #1c1c1e; color: #fff; border-color: #1c1c1e; }
+        .vacio { text-align: center; padding: 80px 20px; color: #888; }
+        .msg { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1c1c1e; color: #fff; padding: 12px 20px; border-radius: 24px; font-size: 13px; display: none; max-width: 90vw; }
+    </style>
+</head>
+<body>
+    <div class="top"><div class="top-in">
+        <div>
+            <div class="marca">{{ store_name }}</div>
+            <div class="sub"><span id="cuenta"></span></div>
+        </div>
+        <div class="acciones">
+            <button class="btn" onclick="todas('aceptada')">Aceptar las que faltan</button>
+            <button class="btn" onclick="todas('rechazada')">Rechazar las que faltan</button>
+            <button class="btn btn-primary" id="guardar" onclick="guardar()">Guardar en MODÈR</button>
+            <a class="btn" href="/">Inicio del robot</a>
+        </div>
+    </div></div>
+    <div class="wrap">
+        <p class="nota">Estas son las prendas que {{ store_name }} publicó en su web y MODÈR todavía no curó. Las <b>aceptadas</b> se suman a la tienda al guardar (al principio de su vitrina) sin tocar nada de lo que ya está. Las <b>rechazadas</b> quedan registradas y no se vuelven a pedir. Las que no decidas siguen esperando.</p>
+        <div class="grid" id="grid"></div>
+    </div>
+    <div class="msg" id="msg"></div>
+    <script id="datos" type="application/json">{{ items|tojson }}</script>
+    <script>
+        const ITEMS = JSON.parse(document.getElementById('datos').textContent);
+        const STORE = {{ store_id|tojson }};
+        const dec = {};   // slug → aceptada | tendencia | rechazada
+        const grid = document.getElementById('grid');
+        const linkOk = (u) => /^https?:\/\//i.test(String(u || ''));
+
+        function aviso(t) { const m = document.getElementById('msg'); m.textContent = t; m.style.display = 'block'; clearTimeout(aviso._t); aviso._t = setTimeout(() => m.style.display = 'none', 4000); }
+        function cuenta() {
+            const v = Object.values(dec);
+            const a = v.filter(x => x !== 'rechazada').length, r = v.filter(x => x === 'rechazada').length;
+            document.getElementById('cuenta').textContent = ITEMS.length + ' por curar · ' + a + ' aceptada' + (a === 1 ? '' : 's') + ' · ' + r + ' rechazada' + (r === 1 ? '' : 's');
+            document.getElementById('guardar').disabled = !v.length;
+        }
+        function pintar() {
+            grid.replaceChildren();
+            if (!ITEMS.length) { const d = document.createElement('div'); d.className = 'vacio'; d.textContent = 'No hay prendas por curar en esta tienda.'; grid.appendChild(d); cuenta(); return; }
+            for (const it of ITEMS) {
+                const c = document.createElement('div'); c.className = 'card ' + (dec[it.slug] || '');
+                const img = document.createElement('img'); img.className = 'foto'; img.loading = 'lazy'; img.alt = '';
+                if (linkOk(it.foto)) img.src = it.foto; c.appendChild(img);
+                const info = document.createElement('div'); info.className = 'info';
+                const a = document.createElement('a'); if (linkOk(it.url)) a.href = it.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = (it.titulo || 'Prenda') + ' ↗'; info.appendChild(a);
+                const p = document.createElement('div'); p.className = 'precio'; p.textContent = it.precio || ''; info.appendChild(p);
+                c.appendChild(info);
+                const b = document.createElement('div'); b.className = 'botones';
+                [['b-acc', '✓ Aceptar', 'aceptada'], ['b-ten', '★ Tendencia', 'tendencia'], ['b-rec', '✕ Rechazar', 'rechazada']].forEach(([cls, txt, val]) => {
+                    const btn = document.createElement('button'); btn.className = cls; btn.textContent = txt;
+                    btn.onclick = () => { if (dec[it.slug] === val) delete dec[it.slug]; else dec[it.slug] = val; pintar(); };
+                    b.appendChild(btn);
+                });
+                c.appendChild(b); grid.appendChild(c);
+            }
+            cuenta();
+        }
+        function todas(val) { ITEMS.forEach(it => { if (!dec[it.slug]) dec[it.slug] = val; }); pintar(); }
+        async function guardar() {
+            const n = Object.keys(dec).length; if (!n) return;
+            const g = document.getElementById('guardar'); g.disabled = true; g.textContent = 'Guardando…';
+            try {
+                const r = await fetch('/tienda/' + encodeURIComponent(STORE) + '/guardar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decisiones: dec }) });
+                const j = await r.json();
+                if (!r.ok || j.status !== 'ok') throw new Error(j.error || 'No se pudo guardar');
+                aviso('Listo: ' + j.agregadas + ' agregada(s) a MODÈR y ' + j.rechazadas + ' rechazada(s).');
+                setTimeout(() => location.reload(), 1600);
+            } catch (e) { aviso('Error: ' + e.message); g.disabled = false; g.textContent = 'Guardar en MODÈR'; }
+        }
+        pintar();
+    </script>
+</body>
+</html>
