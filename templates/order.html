@@ -180,10 +180,10 @@
     <div class="container">
         <div class="header">
             <div class="step">Paso 4 de 4</div>
-            <h1 class="title">Ordenar y Descargar</h1>
-            <p class="subtitle">Ordena las marcas de más a menos importante. Dentro de cada marca puedes reordenar los productos y agregar hasta 4 etiquetas para filtros.</p>
+            <h1 class="title">Ordenar y guardar</h1>
+            <p class="subtitle">Dentro de cada marca puedes reordenar los productos. El orden de las marcas se define en el admin. Las etiquetas que escribas aquí se guardan tal cual; si las dejas vacías, la IA las propone y se aceptan en el admin → Curaduría.</p>
             <div class="kbd-hint">
-                Click en una marca o producto para seleccionar, luego <kbd>↑</kbd> <kbd>↓</kbd> para reordenar. Los cambios se guardan automáticamente.
+                Click en un producto para seleccionar, luego <kbd>↑</kbd> <kbd>↓</kbd> para reordenar. Los cambios se guardan automáticamente.
                 Toca <strong>TOP 20</strong> arriba a la derecha de cada producto para marcarlo como destacado.
             </div>
             <div class="stats">
@@ -202,13 +202,8 @@
             {% for brand in brands %}
             <div class="brand-card" data-brand-name="{{ brand.name|e }}">
                 <div class="brand-header">
-                    <div class="brand-rank">{{ loop.index }}</div>
                     <div class="brand-name">{{ brand.name }}</div>
                     <div class="brand-count">{{ brand.products|length }} productos</div>
-                    <div class="brand-actions">
-                        <button class="move-btn" onclick="event.stopPropagation(); moveBrand(this, -1)" title="Subir">▲</button>
-                        <button class="move-btn" onclick="event.stopPropagation(); moveBrand(this, 1)" title="Bajar">▼</button>
-                    </div>
                     <button class="brand-toggle"
                             onclick="event.stopPropagation(); toggleBrand(this)"
                             title="Ver productos de esta marca"
@@ -236,10 +231,10 @@
                                 </div>
                                 <div class="product-meta">{{ product.category or 'Sin categoría' }}</div>
                                 <div class="product-tags">
-                                    <input type="text" class="tag-input" data-tag="0" placeholder="Etiqueta 1" value="{{ product.tags[0] if product.tags|length > 0 else '' }}">
-                                    <input type="text" class="tag-input" data-tag="1" placeholder="Etiqueta 2" value="{{ product.tags[1] if product.tags|length > 1 else '' }}">
-                                    <input type="text" class="tag-input" data-tag="2" placeholder="Etiqueta 3" value="{{ product.tags[2] if product.tags|length > 2 else '' }}">
-                                    <input type="text" class="tag-input" data-tag="3" placeholder="Etiqueta 4" value="{{ product.tags[3] if product.tags|length > 3 else '' }}">
+                                    <input type="text" class="tag-input" data-tag="0" placeholder="Etiqueta 1" value="{{ product.manual_tags[0] if product.manual_tags and product.manual_tags|length > 0 else "" }}">
+                                    <input type="text" class="tag-input" data-tag="1" placeholder="Etiqueta 2" value="{{ product.manual_tags[1] if product.manual_tags and product.manual_tags|length > 1 else "" }}">
+                                    <input type="text" class="tag-input" data-tag="2" placeholder="Etiqueta 3" value="{{ product.manual_tags[2] if product.manual_tags and product.manual_tags|length > 2 else "" }}">
+                                    <input type="text" class="tag-input" data-tag="3" placeholder="Etiqueta 4" value="{{ product.manual_tags[3] if product.manual_tags and product.manual_tags|length > 3 else "" }}">
                                 </div>
                             </div>
                             <div class="product-actions">
@@ -279,26 +274,6 @@
             // selectItem puede no existir si se llama antes del init; guard.
             if (typeof selectItem === 'function') selectItem(card);
             refreshMoveButtons();
-        }
-
-        // ── Reorder de marcas ──
-        function moveBrand(btn, direction) {
-            const card = btn.closest('.brand-card');
-            const container = card.parentNode;
-            const sibling = direction < 0 ? card.previousElementSibling : card.nextElementSibling;
-            if (!sibling || !sibling.classList.contains('brand-card')) return;
-            if (direction < 0) container.insertBefore(card, sibling);
-            else container.insertBefore(sibling, card);
-            updateBrandRanks();
-            refreshMoveButtons();
-        }
-
-        function updateBrandRanks() {
-            const cards = document.querySelectorAll('#brands-container .brand-card');
-            cards.forEach((card, idx) => {
-                const rank = card.querySelector('.brand-rank');
-                if (rank) rank.textContent = idx + 1;
-            });
         }
 
         // ── Reorder de productos dentro de una marca ──
@@ -454,13 +429,6 @@
                         : '.product-actions .move-btn[title="Bajar"]'
                 );
                 if (btn && !btn.disabled) moveProduct(btn, dir);
-            } else if (selected.classList.contains('brand-card')) {
-                const btn = selected.querySelector(
-                    dir < 0
-                        ? '.brand-header .move-btn[title="Subir"]'
-                        : '.brand-header .move-btn[title="Bajar"]'
-                );
-                if (btn && !btn.disabled) moveBrand(btn, dir);
             }
 
             // Mantener el seleccionado visible cuando cruza el viewport

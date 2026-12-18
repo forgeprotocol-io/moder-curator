@@ -3836,9 +3836,8 @@ def order_view():
     tag_overrides = session.get("product_tag_overrides") or {}
     for b in brands:
         for p in b["products"]:
-            key = _norm_url(p["url"])
-            if key in tag_overrides:
-                p["tags"] = tag_overrides[key]
+            # 18-12-2026: solo las etiquetas escritas a mano (no las internas de la tienda).
+            p["manual_tags"] = tag_overrides.get(_norm_url(p["url"])) or []
 
     # TOP 20: aplicar override. El template lee `product.is_top20` para pintar
     # el botón activo. Si no hay override, es_top20 queda en False por default.
