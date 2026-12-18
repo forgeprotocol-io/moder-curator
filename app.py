@@ -49,27 +49,7 @@ app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(days=7)
 # Generate hashes: python -c "from werkzeug.security import generate_password_hash; print(generate_password_hash('mypassword'))"
 from werkzeug.security import check_password_hash, generate_password_hash
 
-def _load_users():
-    """Load users from CURATOR_USERS env var, fallback to defaults for dev."""
-    env_users = os.environ.get("CURATOR_USERS", "")
-    if env_users:
-        users = {}
-        for entry in env_users.split(","):
-            if ":" in entry:
-                name, pw_hash = entry.split(":", 1)
-                users[name.strip()] = pw_hash.strip()
-        if users:
-            return users
-    # Fix seguridad 2026-07-15: antes usaba la contraseña FIJA "moder2026" para 3
-    # usuarios si faltaba CURATOR_USERS → login trivial. Ahora: un solo usuario dev
-    # con contraseña ALEATORIA impresa en logs (nunca predecible; en prod se usa el env var).
-    import secrets
-    random_pw = secrets.token_urlsafe(18)
-    print("⚠️ CURATOR_USERS no seteado — usuario dev 'sebastian' con contraseña ALEATORIA:")
-    print(f"⚠️    {random_pw}   (define CURATOR_USERS en producción)")
-    return {"sebastian": generate_password_hash(random_pw, method="pbkdf2:sha256")}
-
-USERS = _load_users()
+# 18-12-2026: sin usuarios propios; se entra con la cuenta del admin (ver /entrar).
 
 from functools import wraps
 from flask import session as flask_session
@@ -2999,58 +2979,48 @@ def login_page():
     return render_template("login.html")
 
 
-# ─── Límite de intentos de login (13-12-2026, auditoría de seguridad) ────────
-# Antes se podían probar contraseñas sin fin. Ahora: máximo 5 fallos en 15 min
-# por IP y también por usuario; al pasarse, espera 15 min. Gunicorn corre con
-# 1 worker (Procfile), así que el contador en memoria es exacto.
-import threading as _th, time as _time
-_LOGIN_FALLOS = {}
-_LOGIN_LOCK = _th.Lock()
-_LOGIN_MAX, _LOGIN_VENTANA = 5, 15 * 60
+# ─── Entrar con la cuenta del admin (18-12-2026) ─────────────────────────────
+# El robot ya no tiene usuarios ni contraseñas propias. Desde el admin de
+# MODÈR (que exige contraseña + código de 2 pasos) los botones del robot piden
+# a la función `ticketRobot` un pase de UN solo uso que vence en 2 minutos, y
+# abren /entrar?t=<pase>&a=<ruta>. Aquí se canjea (se borra al usarlo).
+@app.route("/entrar")
+def entrar():
+    t = str(request.args.get("t", ""))[:100]
+    destino = str(request.args.get("a", "/"))[:300]
+    if not destino.startswith("/") or destino.startswith("//") or "\\" in destino:
+        destino = "/"
+    if not re.fullmatch(r"[0-9a-f]{48}", t):
+        return redirect(url_for("login_page"))
+    db = _get_db_safe()
+    if db is None:
+        return redirect(url_for("login_page"))
+    from google.cloud import firestore as _fs  # type: ignore
+    ref = db.collection("robot_tickets").document(t)
 
-def _ip_cliente():
-    return (request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or request.remote_addr or "?")[:64]
+    @_fs.transactional
+    def _canjear(tx):
+        snap = ref.get(transaction=tx)
+        if not snap.exists:
+            return None
+        x = snap.to_dict() or {}
+        tx.delete(ref)
+        if float(x.get("vence") or 0) < time.time() * 1000:
+            return None
+        return str(x.get("correo") or x.get("uid") or "")
 
-def _login_bloqueado(claves):
-    ahora = _time.time()
-    with _LOGIN_LOCK:
-        for k in claves:
-            _LOGIN_FALLOS[k] = [t for t in _LOGIN_FALLOS.get(k, []) if ahora - t < _LOGIN_VENTANA]
-            if len(_LOGIN_FALLOS[k]) >= _LOGIN_MAX:
-                return True
-    return False
-
-def _login_fallo(claves):
-    with _LOGIN_LOCK:
-        for k in claves:
-            _LOGIN_FALLOS.setdefault(k, []).append(_time.time())
-        if len(_LOGIN_FALLOS) > 5000:   # que no crezca sin fin
-            _LOGIN_FALLOS.clear()
-
-
-@app.route("/login", methods=["POST"])
-def login_action():
-    data = request.get_json(silent=True) or {}
-    username = str(data.get("username", "")).strip()[:64]
-    password = str(data.get("password", ""))[:256]
-    claves = ["ip:" + _ip_cliente(), "u:" + username.lower()]
-    if _login_bloqueado(claves):
-        return jsonify({"status": "error", "error": "Demasiados intentos. Espera 15 minutos."}), 429
-
-    if username in USERS and check_password_hash(USERS[username], password):
-        with _LOGIN_LOCK:
-            for k in claves: _LOGIN_FALLOS.pop(k, None)
-        volver = flask_session.get("volver_a", "")
-        flask_session.clear()   # sesión nueva al entrar (evita fijación de sesión)
-        if volver:
-            flask_session["volver_a"] = volver
-        flask_session["logged_in"] = True
-        flask_session["username"] = username
-        # Clear in-memory session cache so fresh data is loaded
-        invalidate_session_cache(username)
-        return jsonify({"status": "ok"})
-    _login_fallo(claves)
-    return jsonify({"status": "error", "error": "Usuario o contraseña incorrectos"}), 401
+    try:
+        quien = _canjear(db.transaction())
+    except Exception as e:
+        log_error_to_firestore("entrar", str(e)[:300], {})
+        quien = None
+    if not quien:
+        return render_template("login.html", vencido=True)
+    flask_session.clear()   # sesión nueva al entrar (evita fijación de sesión)
+    flask_session["logged_in"] = True
+    flask_session["username"] = quien[:120]
+    invalidate_session_cache(quien[:120])
+    return redirect(destino)
 
 
 @app.route("/logout")
@@ -3618,9 +3588,7 @@ def crawl():
 @app.route("/force-unlock", methods=["POST"])
 @login_required
 def force_unlock():
-    """Force-release the crawl lock if it's stuck. Only admin (sebastian) can force-unlock."""
-    if get_user_id() != "sebastian":
-        return jsonify({"error": "Solo el administrador puede desbloquear"}), 403
+    """Force-release the crawl lock if it's stuck. (18-12-2026: toda cuenta del admin puede.)"""
     try:
         crawl_lock.release()
     except RuntimeError:
@@ -4117,7 +4085,7 @@ def upload_to_admin():
             slug_raw = slug_raw.replace("__", "_")
         return f"{slug_raw}_{country_code.lower()}"
 
-    usuario = f"robot_{uid}"
+    usuario = uid   # 18-12-2026: el correo de la cuenta del admin
     ahora = datetime.utcnow().isoformat(timespec="seconds") + "Z"
     stores_col = db.collection("stores")
     import re as _re
@@ -4461,8 +4429,8 @@ def guardar_tienda(store_id):
                 if isinstance(o, (int, float)) and not isinstance(o, bool):
                     p["order"] = o + len(nuevos)
             tx.set(db.collection("stores_respaldos").document(f"{store_id}__{int(time.time() * 1000)}"),
-                   {"storeId": store_id, "el": ahora, "por": f"robot_{usuario}", "motivo": "robot · Curar en el robot", "antes": datos})
-            tx.update(store_ref, {"products": nuevos + actuales, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": f"robot_{usuario}"})
+                   {"storeId": store_id, "el": ahora, "por": usuario, "motivo": "robot · Curar en el robot", "antes": datos})
+            tx.update(store_ref, {"products": nuevos + actuales, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": usuario})
         rech = 0
         for slug, ref in validas.items():
             v = dec[slug]
@@ -4470,12 +4438,12 @@ def guardar_tienda(store_id):
             rech += estado == "rechazada"
             origen = ("rechazada en el robot curador" if estado == "rechazada"
                       else "aceptada como tendencia en el robot curador" if v == "tendencia" else "aceptada en el robot curador")
-            tx.update(ref, {"estado": estado, "decididaEl": ahora, "decididaPor": f"robot_{usuario}",
-                            "historial": _fs.ArrayUnion([{"estado": estado, "el": ahora, "por": f"robot_{usuario}", "origen": origen}])})
+            tx.update(ref, {"estado": estado, "decididaEl": ahora, "decididaPor": usuario,
+                            "historial": _fs.ArrayUnion([{"estado": estado, "el": ahora, "por": usuario, "origen": origen}])})
         if validas:
             tx.set(db.collection("curaduria_tiendas").document(store_id), {
                 "porCurar": _fs.Increment(-len(validas)), "aceptadas": _fs.Increment(len(validas) - rech),
-                "rechazadas": _fs.Increment(rech), "ultimaCuraduria": ahora, "ultimaCuraduriaPor": f"robot_{usuario}",
+                "rechazadas": _fs.Increment(rech), "ultimaCuraduria": ahora, "ultimaCuraduriaPor": usuario,
             }, merge=True)
         return [p["id"] for p in nuevos], rech
 
@@ -4485,7 +4453,7 @@ def guardar_tienda(store_id):
     except Exception as e:
         log_error_to_firestore("guardar_tienda", str(e)[:300], {"store": store_id})
         return jsonify({"status": "error", "error": "No se pudo guardar. No se cambió nada; intenta de nuevo."}), 500
-    _pedir_etiquetado(db, store_id, ids_nuevas, f"robot_{usuario}")
+    _pedir_etiquetado(db, store_id, ids_nuevas, usuario)
     return jsonify({"status": "ok", "agregadas": agregadas, "rechazadas": rechazadas})
 
 @app.route("/cancel-curation", methods=["POST"])
