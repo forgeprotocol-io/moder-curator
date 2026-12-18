@@ -147,6 +147,9 @@
                 <div class="brand-chip active" data-domain="{{ brand.domain }}" onclick="toggleBrand(this, this.dataset.domain)">
                     {{ brand.name }} ✓
                 </div>
+                {% if brand.store_id %}
+                <a class="brand-chip" href="/tienda/{{ brand.store_id }}" style="text-decoration:none; background:#fff8e1; color:#6d4c00;" title="No se vuelve a leer su catálogo entero">{{ brand.name }} ya está en MODÈR · curar lo nuevo →</a>
+                {% endif %}
                 {% endfor %}
             </div>
             {% if not active_brands %}
@@ -192,7 +195,11 @@
                         <span class="domain">{{ brand.domain }}</span>
                     </div>
                     <div style="display:flex; align-items:center; gap:8px;">
+                        {% if brand.store_id %}
+                        <a class="add-btn" href="/tienda/{{ brand.store_id }}" onclick="event.stopPropagation()" style="text-decoration:none" title="Ya está en MODÈR: muestra solo sus prendas nuevas">En MODÈR · curar lo nuevo →</a>
+                        {% else %}
                         <span class="add-btn" onclick="addSuggested(this.closest('.brand-suggestion').dataset.name, this.closest('.brand-suggestion').dataset.domain, this.closest('.brand-suggestion').dataset.url, this.closest('.brand-suggestion'))">+ Agregar</span>
+                        {% endif %}
                         <span onclick="event.stopPropagation(); hideBrand(this.closest('.brand-suggestion').dataset.domain, this.closest('.brand-suggestion'))" style="cursor:pointer; font-size:14px; opacity:0.3; padding:4px;" title="Eliminar del registro">🗑</span>
                     </div>
                 </div>

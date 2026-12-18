@@ -3073,6 +3073,66 @@ def select_country():
     return jsonify({"status": "ok", "country": country_code})
 
 
+# ── 18-12-2026: marcas que YA ESTÁN en MODÈR ────────────────────────────────
+# Si se elige una marca que ya tiene tienda, no se vuelve a leer todo su
+# catálogo: se la lleva a «Curar en el robot» (/tienda/<id>), solo con las
+# prendas nuevas que detecta la revisión diaria.
+_TIENDAS_MODER = {"t": 0.0, "pais": "", "lista": []}
+
+
+def _tiendas_moder(country):
+    import unicodedata as _ud
+    from urllib.parse import urlparse as _up
+    if _TIENDAS_MODER["pais"] == country and time.time() - _TIENDAS_MODER["t"] < 300:
+        return _TIENDAS_MODER["lista"]
+    lista = []
+    db = _get_db_safe()
+    if db is not None:
+        try:
+            for d in db.collection("stores").select(["name", "products", "country"]).stream():
+                x = d.to_dict() or {}
+                if x.get("country") and str(x.get("country")).upper() != str(country).upper():
+                    continue
+                hosts = set()
+                for p in (x.get("products") or []):
+                    try:
+                        h = _up(str((p or {}).get("url") or "")).netloc.lower()
+                        if h.startswith("www."):
+                            h = h[4:]
+                        if h:
+                            hosts.add(h)
+                    except Exception:
+                        pass
+                n = _ud.normalize("NFKD", str(x.get("name") or "").lower())
+                lista.append({"id": d.id, "nombre": "".join(c for c in n if c.isalnum() and not _ud.combining(c)), "hosts": hosts})
+        except Exception as e:
+            print(f"[tiendas_moder] {e}")
+            return []
+    _TIENDAS_MODER.update({"t": time.time(), "pais": country, "lista": lista})
+    return lista
+
+
+def _tienda_de_marca(brand, tiendas):
+    """store_id si la marca ya está en MODÈR (por dominio o por nombre), o ""."""
+    import unicodedata as _ud
+    from urllib.parse import urlparse as _up
+    dom = str(brand.get("domain") or "").lower().strip()
+    if not dom and brand.get("url"):
+        try:
+            dom = _up(str(brand.get("url"))).netloc.lower()
+        except Exception:
+            dom = ""
+    dom = dom.split("/")[0]
+    if dom.startswith("www."):
+        dom = dom[4:]
+    n = _ud.normalize("NFKD", str(brand.get("name") or "").lower())
+    nombre = "".join(c for c in n if c.isalnum() and not _ud.combining(c))
+    for t in tiendas:
+        if (dom and dom in t["hosts"]) or (nombre and nombre == t["nombre"]):
+            return t["id"]
+    return ""
+
+
 @app.route("/")
 @login_required
 def index():
@@ -3104,6 +3164,9 @@ def index():
         n = unicodedata.normalize("NFKD", str(b.get("name") or b.get("domain") or ""))
         return "".join(c for c in n if not unicodedata.combining(c)).casefold().strip()
     suggested = sorted(suggested, key=_alfa)
+    tiendas = _tiendas_moder(country)
+    active_brands = [dict(b, store_id=_tienda_de_marca(b, tiendas)) for b in (active_brands or [])]
+    suggested = [dict(b, store_id=_tienda_de_marca(b, tiendas)) for b in suggested]
     return render_template("index.html",
                            selecting_country=False,
                            countries=COUNTRIES,
@@ -3492,6 +3555,14 @@ def crawl():
     active_brands = load_active_brands(country)
     if not active_brands:
         return jsonify({"error": "No brands selected"}), 400
+    # 18-12-2026: las marcas que ya están en MODÈR no se vuelven a leer enteras.
+    tiendas = _tiendas_moder(country)
+    ya_en_moder = [b for b in active_brands if _tienda_de_marca(b, tiendas)]
+    active_brands = [b for b in active_brands if not _tienda_de_marca(b, tiendas)]
+    if not active_brands:
+        nombres = ", ".join(str(b.get("name") or b.get("domain")) for b in ya_en_moder)
+        return jsonify({"error": f"{nombres} ya {'está' if len(ya_en_moder) == 1 else 'están'} en MODÈR. "
+                                 "Usa «Curar lo nuevo» junto a su nombre: muestra solo las prendas nuevas."}), 400
 
     # Prevent concurrent crawls — auto-expire lock after 5 minutes
     import time as _time
