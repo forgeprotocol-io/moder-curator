@@ -132,30 +132,9 @@
             🔄 Resetear todo y empezar de cero
         </button>
 
-        <!-- Step 1: Previous spreadsheet -->
-        <div class="card">
-            <h2><span class="step-number">1</span> Planilla anterior</h2>
-            <p>Sube tu planilla anterior. Los productos existentes se <strong>mantienen</strong> y solo se agregarán los nuevos. La planilla final será el acumulado.</p>
-            {% if previous_count > 0 %}
-            <div style="margin-bottom: 12px;">
-                <span class="badge badge-green">✓ {{ previous_count }} productos base cargados</span>
-                <span style="font-size: 11px; color: #888; margin-left: 8px;">Se acumularán con los nuevos</span>
-            </div>
-            {% endif %}
-            <div class="upload-area" onclick="document.getElementById('fileInput').click()">
-                <input type="file" id="fileInput" accept=".xlsx" onchange="uploadPrevious(this)">
-                <div style="font-size: 28px; margin-bottom: 6px;">📄</div>
-                <div style="font-size: 13px; color: #888;">Click para subir .xlsx anterior</div>
-            </div>
-            <div id="uploadStatus" class="status"></div>
-            <span class="skip-link" onclick="document.getElementById('step2').scrollIntoView({behavior:'smooth'})">
-                Saltar — es mi primera vez
-            </span>
-        </div>
-
         <!-- Step 2: Brand selection -->
         <div class="card" id="step2">
-            <h2><span class="step-number">2</span> Seleccionar marcas</h2>
+            <h2><span class="step-number">1</span> Seleccionar marcas</h2>
             <p>Elige las marcas que quieres crawlear. Puedes agregar sugeridas o escribir nuevas.</p>
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                 <div style="font-size: 12px; color: #888; text-transform: uppercase; letter-spacing: 1px;">Marcas activas</div>
@@ -228,7 +207,7 @@
 
         <!-- Step 3: Crawl -->
         <div class="card">
-            <h2><span class="step-number">3</span> Crawlear catálogos</h2>
+            <h2><span class="step-number">2</span> Crawlear catálogos</h2>
             <p>El robot visitará las marcas seleccionadas y extraerá todos los productos.</p>
             {% if has_cache %}
             <div class="stats">
@@ -262,30 +241,17 @@
             <h2>✦ Productos listos para curar</h2>
             <p>{{ product_count }} productos encontrados. Al terminar el crawl se abre automáticamente.</p>
             <a href="/curate" class="btn btn-primary" style="text-decoration:none; color:white;">Continuar curado</a>
-            <button onclick="generatePlanilla(this)" class="btn btn-secondary" style="color:#1c1c1e; margin-top:8px;">
-                📥 Generar planilla ({{ accepted_count }} aprobados de {{ product_count }})
-            </button>
+            {% if accepted_count > 0 %}
+            <a href="/order" class="btn btn-secondary" style="text-decoration:none; color:#1c1c1e; margin-top:8px; display:block; text-align:center;">
+                ➜ Paso 4: ordenar y guardar en MODÈR ({{ accepted_count }} aprobados)
+            </a>
+            {% endif %}
         </div>
         {% endif %}
 
     </div>
 
     <script>
-        function uploadPrevious(input) {
-            const file = input.files[0];
-            if (!file) return;
-            const fd = new FormData();
-            fd.append('file', file);
-            document.getElementById('uploadStatus').textContent = 'Subiendo...';
-            fetch('/upload-previous', { method: 'POST', body: fd })
-                .then(r => r.json())
-                .then(data => {
-                    document.getElementById('uploadStatus').textContent =
-                        data.known_urls + ' URLs reconocidas. Serán filtradas.';
-                    setTimeout(() => location.reload(), 1500);
-                });
-        }
-
         function addCustomBrand() {
             const name = document.getElementById('brandName').value.trim();
             const url = document.getElementById('brandUrl').value.trim();
@@ -613,36 +579,6 @@
                 });
         }
 
-        function generatePlanilla(btn) {
-            btn.textContent = 'Descargando...';
-            btn.disabled = true;
-            fetch('/action', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'finish' })
-            })
-            .then(r => r.json())
-            .then(data => {
-                if (data.status === 'error') {
-                    alert('Error: ' + (data.error || 'No se pudo generar'));
-                    btn.textContent = '📥 Generar planilla';
-                    btn.disabled = false;
-                    return;
-                }
-                const a = document.createElement('a');
-                a.href = '/download';
-                a.download = 'moder_plantilla_productos.xlsx';
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-                setTimeout(() => { window.location.href = '/download'; }, 1000);
-            })
-            .catch(err => {
-                alert('Error: ' + err.message);
-                btn.textContent = '📥 Generar planilla';
-                btn.disabled = false;
-            });
-        }
 
         function forceUnlock() {
             fetch('/force-unlock', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' })

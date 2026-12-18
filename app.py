@@ -3570,36 +3570,6 @@ def crawl_progress_endpoint():
     return jsonify(get_crawl_progress(uid))
 
 
-@app.route("/upload-previous", methods=["POST"])
-@login_required
-def upload_previous():
-    """Upload previous spreadsheet — becomes the accumulation base"""
-    file = request.files.get("file")
-    if not file:
-        return jsonify({"error": "No file"}), 400
-
-    # Validate file size (max 10MB)
-    file.seek(0, 2)
-    size = file.tell()
-    file.seek(0)
-    if size > 10 * 1024 * 1024:
-        return jsonify({"error": "Archivo demasiado grande (máx 10MB)"}), 400
-    if not file.filename.endswith('.xlsx'):
-        return jsonify({"error": "Solo se aceptan archivos .xlsx"}), 400
-
-    uid = get_user_id()
-    path = os.path.join(DATA_DIR, f"previous_upload_{uid}.xlsx")
-    file.save(path)
-    urls, rows_data = parse_previous_spreadsheet(path)
-
-    session = load_session()
-    session["previous_urls"] = list(urls)
-    session["previous_rows"] = rows_data  # Full row data for accumulation
-    save_session(session)
-
-    return jsonify({"status": "ok", "known_urls": len(urls), "known_products": len(rows_data)})
-
-
 @app.route("/curate")
 @login_required
 def curate():
@@ -3819,142 +3789,14 @@ def action():
             save_session(session)
             return jsonify({"status": "ok", "accepted_brand": brand_to_accept, "added": added})
     elif act == "finish":
-        uid = get_user_id()
-        country = load_active_country()
-        output_path = os.path.join(DATA_DIR, f"moder_plantilla_{uid}.xlsx")
-        previous_rows = session.get("previous_rows", [])
-
-        # Load ALL crawled products for the spreadsheet
-        all_products = _get_cached_products(country) or []
-        if not all_products:
-            return jsonify({"status": "error", "error": "No hay productos crawleados."}), 400
-
-        # Build sets of approved and trend URLs
-        accepted_urls = set()
-        trend_urls = set()
-        for p in session.get("accepted", []):
-            url = _norm_url(p.get("product_url", ""))
-            accepted_urls.add(url)
-            if p.get("trend"):
-                trend_urls.add(url)
-
-        print(f"📊 FINISH: user={uid}, total={len(all_products)}, approved={len(accepted_urls)}, trends={len(trend_urls)}, previous={len(previous_rows)}")
-        # brand_order: PRIORIDAD al override que el usuario eligió en el Paso 4
-        # (guardado en session["brand_order_override"] por /save_order). Si no
-        # hay override (user descargó directo sin pasar por Paso 4), fallback a
-        # la selección original de active_brands.
-        #
-        # Fix (11 abril 2026) — antes esta línea SIEMPRE leía active_brands y
-        # ignoraba el override, causando que el Excel generado desde el botón
-        # "Descargar planilla" del Paso 4 respetara Posición pero NO Orden.
-        _brand_order_from_selection = session.get("brand_order_override") or [
-            b.get("name", "") for b in (load_active_brands(country) or []) if b.get("name")
-        ]
-        _product_order_override = session.get("product_order_override") or None
-        try:
-            _, xlsx_buffer = generate_plantilla(
-                all_products, accepted_urls, trend_urls, output_path,
-                previous_rows=previous_rows,
-                brand_order=_brand_order_from_selection,
-                product_order_override=_product_order_override,
-            )
-            with _global_cache_lock:
-                if len(generated_xlsx_per_user) >= _XLSX_CACHE_MAX:
-                    oldest = next(iter(generated_xlsx_per_user))
-                    del generated_xlsx_per_user[oldest]
-                generated_xlsx_per_user[uid] = xlsx_buffer
-            print(f"✅ Planilla generada: {len(all_products)} productos → {output_path}")
-        except Exception as e:
-            print(f"Error generating spreadsheet: {e}")
-            import traceback
-            traceback.print_exc()
-            return jsonify({"status": "error", "error": str(e)}), 500
-        total = len(previous_rows) + len(session["accepted"])
-        accepted_count = len(session["accepted"])
-        # DO NOT clear session here — keep accepted until download completes
-        # Session will be cleared when user starts a new crawl or cancels
+        # 18-12-2026: ya no se genera planilla. «Terminar» lleva al Paso 4,
+        # donde se ordena y se guarda en MODÈR (suma, no reescribe).
         save_session(session)
-        return jsonify({"status": "done", "count": accepted_count,
-                        "previous": len(previous_rows), "total": total, "path": output_path})
+        return jsonify({"status": "done", "count": len(session["accepted"]), "next": "/order"})
 
     save_session(session)
     return jsonify({"status": "ok", "accepted": len(session["accepted"])})
 
-
-@app.route("/download")
-@login_required
-def download():
-    """Download generated spreadsheet per user"""
-    uid = get_user_id()
-    filename = f"moder_plantilla_{uid}.xlsx"
-    path = os.path.join(DATA_DIR, filename)
-
-    # Try disk file first (per-user)
-    if os.path.exists(path):
-        try:
-            return send_file(path, as_attachment=True, download_name="moder_plantilla_productos.xlsx")
-        except Exception as e:
-            print(f"Error sending file from disk: {e}")
-
-    # Fallback: serve from per-user in-memory buffer
-    if uid in generated_xlsx_per_user and generated_xlsx_per_user[uid] is not None:
-        try:
-            generated_xlsx_per_user[uid].seek(0)
-            return send_file(
-                generated_xlsx_per_user[uid],
-                as_attachment=True,
-                download_name="moder_plantilla_productos.xlsx",
-                mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            )
-        except Exception as e:
-            print(f"Error sending file from memory: {e}")
-
-    # Last resort: regenerate from user's session data
-    session = load_session()
-    country = load_active_country()
-    all_products = _get_cached_products(country) or []
-    if all_products:
-        try:
-            previous_rows = session.get("previous_rows", [])
-            accepted_urls = set(_norm_url(p.get("product_url", "")) for p in session.get("accepted", []))
-            trend_urls = set(_norm_url(p.get("product_url", "")) for p in session.get("accepted", []) if p.get("trend"))
-            # Fix (11 abril 2026) — respetar brand_order_override del Paso 4
-            _brand_order_from_selection = session.get("brand_order_override") or [
-                b.get("name", "") for b in (load_active_brands(country) or []) if b.get("name")
-            ]
-            _product_order_override = session.get("product_order_override") or None
-            _, xlsx_buffer = generate_plantilla(
-                all_products, accepted_urls, trend_urls, path,
-                previous_rows=previous_rows,
-                brand_order=_brand_order_from_selection,
-                product_order_override=_product_order_override,
-            )
-            with _global_cache_lock:
-                if len(generated_xlsx_per_user) >= _XLSX_CACHE_MAX:
-                    oldest = next(iter(generated_xlsx_per_user))
-                    del generated_xlsx_per_user[oldest]
-                generated_xlsx_per_user[uid] = xlsx_buffer
-            xlsx_buffer.seek(0)
-            return send_file(
-                xlsx_buffer,
-                as_attachment=True,
-                download_name="moder_plantilla_productos.xlsx",
-                mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            )
-        except Exception as e:
-            print(f"Error regenerating spreadsheet: {e}")
-            import traceback
-            traceback.print_exc()
-            import html as html_mod
-            return f"<html><body><h2>Error al generar planilla</h2><p>{html_mod.escape(str(e))}</p><a href='/'>Volver</a></body></html>", 500
-
-    return "<html><body><h2>No se ha generado la planilla aún</h2><p>Primero acepta productos y presiona Finalizar.</p><a href='/'>Volver al inicio</a></body></html>", 404
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# PASO 4: "Ordenar y Descargar" — visualizador con flechas ↑↓ para reordenar
-# marcas y productos antes de generar la planilla o subir al admin.
-# ─────────────────────────────────────────────────────────────────────────────
 
 @app.route("/order")
 @login_required
@@ -4359,6 +4201,9 @@ def upload_to_admin():
                 o = p.get("order")
                 if isinstance(o, (int, float)) and not isinstance(o, bool):
                     p["order"] = o + k_
+            # Respaldo de la ficha tal como estaba, por si hubiera que recuperarla.
+            tx.set(db.collection("stores_respaldos").document(f"{store_id}__{base}"),
+                   {"storeId": store_id, "el": ahora, "por": usuario, "motivo": "robot · Guardar en MODÈR", "antes": snap.to_dict() or {}})
             # update() solo de estos tres campos: el resto de la ficha no se toca.
             tx.update(ref, {"products": nuevos + actuales, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": usuario})
             return "actualizada", k_
@@ -4528,6 +4373,8 @@ def guardar_tienda(store_id):
                 o = p.get("order")
                 if isinstance(o, (int, float)) and not isinstance(o, bool):
                     p["order"] = o + len(nuevos)
+            tx.set(db.collection("stores_respaldos").document(f"{store_id}__{int(time.time() * 1000)}"),
+                   {"storeId": store_id, "el": ahora, "por": f"robot_{usuario}", "motivo": "robot · Curar en el robot", "antes": datos})
             tx.update(store_ref, {"products": nuevos + actuales, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": f"robot_{usuario}"})
         rech = 0
         for slug, ref in validas.items():

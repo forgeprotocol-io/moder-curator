@@ -129,7 +129,7 @@
         </div>
         <div style="display:flex;align-items:center;gap:6px">
             <button onclick="cancelAndReset()" style="background:none;border:1px solid #eee;color:#999;font-size:11px;cursor:pointer;padding:6px 12px;border-radius:8px;">✕ Cancelar</button>
-            <button onclick="doAction('finish')" style="background:#1c1c1e;color:white;border:none;font-size:11px;cursor:pointer;padding:6px 12px;border-radius:8px;font-weight:600;">■ Generar planilla</button>
+            <button onclick="doAction('finish')" style="background:#1c1c1e;color:white;border:none;font-size:11px;cursor:pointer;padding:6px 12px;border-radius:8px;font-weight:600;">■ Terminar</button>
         </div>
     </div>
 
@@ -433,51 +433,22 @@
             }
 
             if (action === 'finish') {
+                // 18-12-2026: ya no hay planilla; «Terminar» lleva al Paso 4,
+                // donde se ordena y se guarda en MODÈR.
                 _actionLock = true;
-                const prev = product._previous_count || 0;
-                const msg = prev > 0
-                    ? `¿Terminar? Se generará la planilla con todos los productos (${accepted} aprobados) + ${prev} anteriores.`
-                    : `¿Terminar? Se generará la planilla con todos los productos (${accepted} aprobados).`;
-                if (!confirm(msg)) return;
-
-                showGeneratingOverlay();
-
-                // Wait for any pending action to complete before finishing
+                if (!confirm(`¿Terminar? Vas al Paso 4 para ordenar y guardar en MODÈR (${accepted} aprobados).`)) { _actionLock = false; return; }
                 const waitForPending = pendingAction ? pendingAction : Promise.resolve();
-                waitForPending.then(() => {
-                    return fetch('/action', {
+                waitForPending.then(() => fetch('/action', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ action: 'finish' })
-                })
-                .then(r => {
-                    if (!r.ok) return r.json().then(d => { throw new Error(d.error || 'Error al generar planilla'); });
-                    return r.json();
-                })
-                .then(data => {
-                    if (data.status === 'error') {
-                        hideGeneratingOverlay();
-                        alert('Error: ' + (data.error || 'No se pudo generar la planilla'));
-                        return;
-                    }
-                    // Clear action queue to prevent replay in next session
+                }))
+                .then(() => {
                     actionQueue = [];
                     try { localStorage.removeItem('moder_action_queue'); } catch(e) {}
-                    // Download via hidden link (iOS Safari compatible)
-                    const a = document.createElement('a');
-                    a.href = '/download';
-                    a.download = 'moder_plantilla_productos.xlsx';
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
-                    // Also try direct navigation as fallback
-                    setTimeout(() => { window.location.href = '/download'; }, 1000);
+                    window.location.href = '/order';
                 })
-                .catch(err => {
-                    hideGeneratingOverlay();
-                    alert('Error: ' + err.message);
-                });
-                }); // close waitForPending.then
+                .catch(err => { _actionLock = false; alert('Error: ' + err.message); });
                 return;
             }
 

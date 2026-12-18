@@ -261,7 +261,6 @@
         <div class="footer-inner">
             <div class="footer-note">Los cambios se guardan automáticamente al reordenar o editar.</div>
             <a href="/" class="btn btn-secondary">Cancelar</a>
-            <button class="btn btn-secondary" onclick="saveAndDownload(this)">📥 Descargar planilla</button>
             <button class="btn btn-primary" onclick="saveAndUpload(this)">☁️ Guardar en MODÈR</button>
         </div>
     </div>
@@ -385,37 +384,6 @@
                 throw new Error(err.error || 'Error al guardar orden');
             }
             return res.json();
-        }
-
-        async function saveAndDownload(btn) {
-            const originalText = btn.textContent;
-            btn.disabled = true;
-            btn.textContent = 'Guardando...';
-            try {
-                await saveOrder();
-                btn.textContent = 'Generando...';
-                const resp = await fetch('/action', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action: 'finish' }),
-                });
-                const data = await resp.json();
-                if (data.status === 'error') throw new Error(data.error || 'Error al generar');
-
-                const a = document.createElement('a');
-                a.href = '/download';
-                a.download = 'moder_plantilla_productos.xlsx';
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-                showToast('Planilla descargada con el orden que elegiste');
-                btn.textContent = originalText;
-                btn.disabled = false;
-            } catch (e) {
-                showToast('Error: ' + e.message, 'error');
-                btn.textContent = originalText;
-                btn.disabled = false;
-            }
         }
 
         async function saveAndUpload(btn) {

@@ -46,46 +46,14 @@
         <!--
             Paso 4 nuevo: lleva al visualizador /order donde el usuario reordena
             marcas y productos, agrega etiquetas, y elige entre descargar la
-            planilla o subir directo al admin. El botón viejo queda como opción
+            «Guardar en MODÈR» (suma, no reescribe). Ya no hay planilla Excel.
             secundaria "Descargar directo" para usuarios que quieran saltarse
             el paso de ordenamiento.
         -->
-        <a href="/order" class="btn btn-primary">➜ Paso 4: Ordenar y Descargar</a><br>
-        <button onclick="generateAndDownload(this)" class="btn btn-secondary">Descargar directo (sin ordenar)</button><br>
+        <a href="/order" class="btn btn-primary">➜ Paso 4: Ordenar y guardar en MODÈR</a><br>
         <a href="/" class="btn btn-secondary">← Volver al inicio</a>
     </div>
     <script>
-        function generateAndDownload(btn) {
-            btn.textContent = 'Descargando...';
-            btn.disabled = true;
-            fetch('/action', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'finish' })
-            })
-            .then(r => r.json())
-            .then(data => {
-                if (data.status === 'error') {
-                    alert('Error: ' + (data.error || 'No se pudo generar'));
-                    btn.textContent = '📥 Generar y descargar planilla';
-                    btn.disabled = false;
-                    return;
-                }
-                // Download via hidden link (iOS Safari compatible)
-                const a = document.createElement('a');
-                a.href = '/download';
-                a.download = 'moder_plantilla_productos.xlsx';
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-                setTimeout(() => { window.location.href = '/download'; }, 1000);
-            })
-            .catch(err => {
-                alert('Error: ' + err.message);
-                btn.textContent = '📥 Generar y descargar planilla';
-                btn.disabled = false;
-            });
-        }
     </script>
 </body>
 </html>
