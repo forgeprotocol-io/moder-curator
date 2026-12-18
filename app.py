@@ -121,42 +121,7 @@ COUNTRIES = {
     "ES": {"name": "España", "flag": "🇪🇸", "currency": "EUR"},
 }
 
-# Marcas sugeridas por país — cada país tiene su propio catálogo
-SUGGESTED_BRANDS_BY_COUNTRY = {
-    "CL": [
-        {"name": "CASSIOPEA", "domain": "cassiopeaofficial.com", "url": "https://shop.cassiopeaofficial.com"},
-        {"name": "PARSOME", "domain": "parsome.cl", "url": "https://www.parsome.cl"},
-        {"name": "ARDE", "domain": "wearearde.cl", "url": "https://wearearde.cl"},
-        {"name": "LA COT", "domain": "lacotmuet.cl", "url": "https://lacotmuet.cl", "platform": "woocommerce"},
-        {"name": "D.GARCÍA", "domain": "degarcia.cl", "url": "https://www.degarcia.cl"},
-        {"name": "ANTONIA FLUXÁ", "domain": "antoniafluxa.cl", "url": "https://www.antoniafluxa.cl"},
-        {"name": "OCHI AND CO.", "domain": "ochiandco.cl", "url": "https://www.ochiandco.cl"},
-        {"name": "FRANCA E IO", "domain": "francaeio.cl", "url": "https://www.francaeio.cl", "platform": "jumpseller"},
-        {"name": "ATHAR", "domain": "atharshoes.cl", "url": "https://www.atharshoes.cl"},
-        {"name": "AMBAR", "domain": "tiendaambar.cl", "url": "https://www.tiendaambar.cl"},
-        {"name": "ANONIMATO SHOP", "domain": "anonimato.cl", "url": "https://www.anonimato.cl"},
-        {"name": "LOLITA LPK", "domain": "lpk.cl", "url": "https://www.lpk.cl"},
-        {"name": "MARINA MIA", "domain": "marinamia.cl", "url": "https://www.marinamia.cl"},
-        {"name": "DEBUT", "domain": "debut.cl", "url": "https://www.debut.cl"},
-        {"name": "VIELLA", "domain": "viella.cl", "url": "https://www.viella.cl"},
-        {"name": "LORAINE HOLMES", "domain": "loraineholmes.cl", "url": "https://www.loraineholmes.cl"},
-        {"name": "CANDELARIA PÉREZ", "domain": "candelariaperez.cl", "url": "https://www.candelariaperez.cl"},
-        {"name": "COCO LABEL", "domain": "cocolabel.cl", "url": "https://www.cocolabel.cl"},
-        {"name": "MARIA GULDMAN", "domain": "mariaguldman.cl", "url": "https://www.mariaguldman.cl"},
-        {"name": "CAROLINA FLORES", "domain": "carolinafloreshandmade.cl", "url": "https://carolinafloreshandmade.cl"},
-        {"name": "ADEU.", "domain": "adeu.cl", "url": "https://www.adeu.cl"},
-        {"name": "SAINTMALE", "domain": "saintmale.com", "url": "https://www.saintmale.com"},
-        {"name": "CAIS.", "domain": "caiszapatos.com", "url": "https://www.caiszapatos.com"},
-        {"name": "MANTO SILVESTRE", "domain": "mantosilvestre.cl", "url": "https://www.mantosilvestre.cl"},
-    ],
-    "AR": [],
-    "MX": [],
-    "CO": [],
-    "ES": [],
-}
-
-# Flat list for backward compatibility
-SUGGESTED_BRANDS = SUGGESTED_BRANDS_BY_COUNTRY.get("CL", [])
+# 18-12-2026: las marcas sugeridas salen del Directorio de tiendas (crm_marcas); ver _sugeridas_crm.
 
 # ─── Country-aware file paths ───────────────────────────────────────────
 COUNTRY_FILE = os.path.join(DATA_DIR, "active_country.json")
@@ -204,102 +169,6 @@ def _brands_file_for_user(country_code, user_id=None):
     uid = user_id or get_user_id()
     return os.path.join(DATA_DIR, f"brands_{uid}_{country_code}.json")
 
-def _hidden_brands_file(country_code, user_id=None):
-    uid = user_id or get_user_id()
-    return os.path.join(DATA_DIR, f"hidden_brands_{uid}_{country_code}.json")
-
-def load_hidden_brands(country_code=None, user_id=None):
-    """Load list of permanently hidden brand domains"""
-    uid = user_id or get_user_id()
-    cc = country_code or load_active_country()
-    if not cc:
-        return []
-    # Firestore first
-    db = _get_db_safe()
-    if db:
-        try:
-            doc = db.collection("curator").document(f"hidden_{uid}_{cc}").get()
-            if doc.exists:
-                return doc.to_dict().get("domains", [])
-        except Exception:
-            pass
-    # Local file fallback
-    path = _hidden_brands_file(cc, uid)
-    if os.path.exists(path):
-        with open(path) as f:
-            return json.load(f)
-    return []
-
-def save_hidden_brands(domains, country_code=None, user_id=None):
-    """Save list of permanently hidden brand domains"""
-    uid = user_id or get_user_id()
-    cc = country_code or load_active_country()
-    if not cc:
-        return
-    path = _hidden_brands_file(cc, uid)
-    tmp_path = path + ".tmp"
-    with open(tmp_path, "w") as f:
-        json.dump(domains, f, ensure_ascii=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp_path, path)
-    db = _get_db_safe()
-    if db:
-        try:
-            db.collection("curator").document(f"hidden_{uid}_{cc}").set({
-                "domains": domains, "updated_at": firestore_timestamp()
-            })
-        except Exception:
-            pass
-
-# ── Marcas sugeridas propias (31-10-2026) ────────────────────────────────
-# "Agregar marca nueva" ya no la activa directo: la deja en SUGERIDAS, y
-# desde ahi se eligen con casillas cuales activar y curar. Se guardan igual
-# que las ocultas: Firestore curator/custom_suggested_{uid}_{cc} + archivo local.
-def _custom_suggested_file(country_code, user_id=None):
-    uid = user_id or get_user_id()
-    return os.path.join(DATA_DIR, f"custom_suggested_{uid}_{country_code}.json")
-
-def load_custom_suggested(country_code=None, user_id=None):
-    uid = user_id or get_user_id()
-    cc = country_code or load_active_country()
-    if not cc:
-        return []
-    db = _get_db_safe()
-    if db:
-        try:
-            doc = db.collection("curator").document(f"custom_suggested_{uid}_{cc}").get()
-            if doc.exists:
-                return doc.to_dict().get("brands", [])
-        except Exception:
-            pass
-    path = _custom_suggested_file(cc, uid)
-    if os.path.exists(path):
-        with open(path) as fh:
-            return json.load(fh)
-    return []
-
-def save_custom_suggested(brands, country_code=None, user_id=None):
-    uid = user_id or get_user_id()
-    cc = country_code or load_active_country()
-    if not cc:
-        return
-    path = _custom_suggested_file(cc, uid)
-    tmp_path = path + ".tmp"
-    with open(tmp_path, "w") as fh:
-        json.dump(brands, fh, ensure_ascii=False)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp_path, path)
-    db = _get_db_safe()
-    if db:
-        try:
-            db.collection("curator").document(f"custom_suggested_{uid}_{cc}").set({
-                "brands": brands, "updated_at": firestore_timestamp()
-            })
-        except Exception:
-            pass
-
 def _norm_domain(u):
     """'https://www.Alos.cl/tienda' -> 'alos.cl'. Para comparar links."""
     u = (u or "").strip().lower()
@@ -309,75 +178,52 @@ def _norm_domain(u):
     return u[4:] if u.startswith("www.") else u
 
 def _return_to_suggested(brands, country):
-    """Lo que sale de Marcas activas vuelve a Marcas sugeridas: una marca
-    siempre esta en una de las dos secciones, nunca en ambas ni en ninguna."""
-    if not brands:
-        return
-    custom = load_custom_suggested(country)
-    ya = set(_norm_domain(b.get("domain")) for b in custom)
-    for b in brands:
-        d = _norm_domain(b.get("domain") or b.get("url"))
-        if d and d not in ya:
-            custom.append({"name": b.get("name", d), "domain": b.get("domain") or d,
-                           "url": b.get("url") or ("https://" + d)})
-            ya.add(d)
-    save_custom_suggested(custom, country)
-    salen = set(_norm_domain(b.get("domain")) for b in brands)
-    hidden = load_hidden_brands(country)
-    if any(_norm_domain(h) in salen for h in hidden):
-        save_hidden_brands([h for h in hidden if _norm_domain(h) not in salen], country)
+    """18-12-2026: sin efecto. Las sugeridas salen del Directorio de tiendas
+    (crm_marcas): una marca que sale de activas vuelve sola si está «Cumple»."""
+    return
 
-def _borrar_de_sugeridas(domains, country):
-    """Quitar sugeridas = BORRAR (05-11-2026), sin "Restaurar": se vuelven a
-    cargar desde el Excel. Las propias se eliminan de la lista; las
-    precargadas en el codigo (SUGGESTED_BRANDS_BY_COUNTRY) no se pueden
-    borrar, asi que se marcan como ocultas. Cargarlas de nuevo (Excel o
-    "Agregar marca nueva") las vuelve a mostrar via _return_to_suggested."""
-    salen = set(_norm_domain(d) for d in domains if d)
-    if not salen:
-        return 0
-    custom = load_custom_suggested(country)
-    quedan = [b for b in custom if _norm_domain(b.get("domain")) not in salen]
-    if len(quedan) != len(custom):
-        save_custom_suggested(quedan, country)
-    precargadas = set(_norm_domain(b.get("domain")) for b in SUGGESTED_BRANDS_BY_COUNTRY.get(country, []))
-    hidden = load_hidden_brands(country)
-    ya = set(_norm_domain(h) for h in hidden)
-    nuevas = [d for d in salen if d in precargadas and d not in ya]
-    if nuevas:
-        save_hidden_brands(hidden + nuevas, country)
-    return len(salen)
+_SUG_CRM = {"t": 0, "pais": "", "lista": []}
 
-def _purgar_ocultas(country):
-    """Migracion (05-11-2026): las sugeridas propias que se habian "ocultado"
-    con el sistema anterior se borran de verdad; en ocultas quedan solo las
-    precargadas. Solo escribe si hay algo que limpiar."""
-    hidden = load_hidden_brands(country)
-    if not hidden:
-        return
-    precargadas = set(_norm_domain(b.get("domain")) for b in SUGGESTED_BRANDS_BY_COUNTRY.get(country, []))
-    ocultas = set(_norm_domain(h) for h in hidden)
-    custom = load_custom_suggested(country)
-    quedan = [b for b in custom if _norm_domain(b.get("domain")) not in ocultas]
-    if len(quedan) != len(custom):
-        save_custom_suggested(quedan, country)
-    solo_pre = [h for h in hidden if _norm_domain(h) in precargadas]
-    if len(solo_pre) != len(hidden):
-        save_hidden_brands(solo_pre, country)
+def _sugeridas_crm(country):
+    """18-12-2026: las marcas sugeridas salen del Directorio de tiendas del admin
+    (= crm_marcas, el mismo listado del CRM): solo las marcadas «Cumple», del
+    país elegido (sin país = Chile) y con web. Se guardan 60 s en memoria."""
+    if _SUG_CRM["pais"] == country and time.time() - _SUG_CRM["t"] < 60:
+        return _SUG_CRM["lista"]
+    db = _get_db_safe()
+    if db is None:
+        return []
+    from google.cloud.firestore_v1.base_query import FieldFilter  # type: ignore
+    lista = []
+    try:
+        q = db.collection("crm_marcas").where(filter=FieldFilter("curaduria.estado", "==", "cumple"))
+        for d in q.stream():
+            x = d.to_dict() or {}
+            pais = str(x.get("pais") or "CL").upper()
+            if pais != str(country).upper():
+                continue
+            web = str(x.get("web") or "").strip()
+            dom = _norm_domain(web)
+            if not dom or "." not in dom:
+                continue
+            url = web if web.startswith("http") else "https://" + web
+            lista.append({"name": str(x.get("nombre") or dom).strip(), "domain": dom, "url": url, "crm_id": d.id})
+    except Exception as e:
+        print(f"[sugeridas_crm] {e}")
+        return []
+    _SUG_CRM.update({"t": time.time(), "pais": country, "lista": lista})
+    return lista
 
 def _visible_suggested(country, active_brands=None):
-    """Lo que se MUESTRA en sugeridas: las precargadas del pais + las propias,
-    sin duplicados, sin las activas y sin las ocultas. Es la unica fuente de
-    verdad: la usan la pantalla y "Agregar todas", para que el boton active
-    exactamente lo que se ve (antes reactivaba tambien las ocultas)."""
+    """Lo que se MUESTRA en sugeridas: las «Cumple» del Directorio, sin las
+    activas. (Las que ya están en MODÈR se sacan en la ruta index.)"""
     if active_brands is None:
         active_brands = load_active_brands(country)
     active_domains = set(_norm_domain(b["domain"]) for b in active_brands)
-    hidden_domains = set(_norm_domain(h) for h in load_hidden_brands(country))
     vistos, salida = set(), []
-    for b in SUGGESTED_BRANDS_BY_COUNTRY.get(country, []) + load_custom_suggested(country):
+    for b in _sugeridas_crm(country):
         d = _norm_domain(b.get("domain"))
-        if not d or d in vistos or d in active_domains or d in hidden_domains:
+        if not d or d in vistos or d in active_domains:
             continue
         vistos.add(d)
         salida.append(b)
@@ -3125,8 +2971,7 @@ def index():
     product_count = _cache_count(country)
     active_brands = load_active_brands(country)
     has_cache = product_count > 0
-    _purgar_ocultas(country)
-    hidden_domains = set(load_hidden_brands(country))
+    hidden_domains = set()
     suggested = _visible_suggested(country, active_brands)
     # 18-11-2026: marcas sugeridas en orden alfabético (sin distinguir tildes ni mayúsculas).
     import unicodedata
@@ -3136,7 +2981,8 @@ def index():
     suggested = sorted(suggested, key=_alfa)
     tiendas = _tiendas_moder(country)
     active_brands = [dict(b, store_id=_tienda_de_marca(b, tiendas)) for b in (active_brands or [])]
-    suggested = [dict(b, store_id=_tienda_de_marca(b, tiendas)) for b in suggested]
+    # Las que ya están en MODÈR no se sugieren: sus prendas nuevas llegan solas a Curaduría.
+    suggested = [b for b in suggested if not _tienda_de_marca(b, tiendas)]
     return render_template("index.html",
                            selecting_country=False,
                            countries=COUNTRIES,
@@ -3153,6 +2999,42 @@ def index():
                            country_info=COUNTRIES.get(country, {}))
 
 
+@app.route("/marca/<crm_id>")
+@login_required
+def marca_del_directorio(crm_id):
+    """18-12-2026: «Curar ↗» del Directorio de tiendas. Deja esa marca como la
+    única activa (en su país) y vuelve al inicio, listo para crawlear."""
+    import re as _re
+    if not _re.fullmatch(r"[A-Za-z0-9_-]{1,64}", crm_id or ""):
+        return redirect("/")
+    db = _get_db_safe()
+    if db is None:
+        return redirect("/")
+    try:
+        snap = db.collection("crm_marcas").document(crm_id).get()
+    except Exception as e:
+        print(f"[marca_del_directorio] {e}")
+        return redirect("/")
+    x = snap.to_dict() if snap.exists else None
+    web = str((x or {}).get("web") or "").strip()
+    dom = _norm_domain(web)
+    if not x or not dom or "." not in dom:
+        return redirect("/")
+    country = str(x.get("pais") or "CL").upper()
+    if country not in COUNTRIES:
+        country = "CL"
+    if load_active_country() != country:
+        save_active_country(country)
+    tiendas = _tiendas_moder(country)
+    marca = {"name": str(x.get("nombre") or dom).strip(), "domain": dom,
+             "url": web if web.startswith("http") else "https://" + web}
+    sid = _tienda_de_marca(marca, tiendas)
+    if sid:   # ya está en MODÈR: solo lo nuevo
+        return redirect(f"/tienda/{sid}")
+    save_active_brands([marca], country)
+    return redirect("/")
+
+
 @app.route("/update-brands", methods=["POST"])
 @login_required
 def update_brands():
@@ -3164,41 +3046,6 @@ def update_brands():
     return jsonify({"status": "ok", "count": len(brands)})
 
 
-@app.route("/suggest-brand", methods=["POST"])
-@login_required
-def suggest_brand():
-    """Agrega una marca nueva a SUGERIDAS (no a activas). 31-10-2026."""
-    country = load_active_country()
-    data = request.get_json(silent=True) or {}
-    name = data.get("name", "").strip().upper()
-    url = data.get("url", "").strip()
-    if not name or not url:
-        return jsonify({"error": "Nombre y URL requeridos"}), 400
-    if not url.startswith("http"):
-        url = "https://" + url
-    domain = _norm_domain(url)
-    if not domain or "." not in domain:
-        return jsonify({"error": "El link no es valido"}), 400
-
-    # Un link = una marca. Si ya esta en alguna seccion, no se agrega.
-    active = load_active_brands(country)
-    dup = next((b for b in active if _norm_domain(b["domain"]) == domain), None)
-    if dup:
-        return jsonify({"error": f"Esa marca ya existe: {dup.get('name', domain)} ({domain}) esta en Marcas activas."}), 400
-    dup = next((b for b in _visible_suggested(country, active) if _norm_domain(b.get("domain")) == domain), None)
-    if dup:
-        return jsonify({"error": f"Esa marca ya existe: {dup.get('name', domain)} ({domain}) esta en Marcas sugeridas."}), 400
-
-    # Nueva (o borrada antes con el basurero): va a sugeridas.
-    _return_to_suggested([{"name": name, "domain": domain, "url": url}], country)
-
-    return jsonify({"status": "ok", "brand": {"name": name, "domain": domain, "url": url}})
-
-
-# ── Cargar marcas desde Excel (31-10-2026) ──────────────────────────────
-# Columna A = nombre, columna B = link. Cada link se revisa de verdad (se
-# visita): solo las que responden bien van a Marcas sugeridas; el resto vuelve
-# en un informe fila por fila para corregir.
 def _es_desafio_antibots(resp):
     """True si la respuesta es un desafio anti-robots (Cloudflare "Just a
     moment..."). Esas tiendas no se pueden crawlear; se informa, no se evade.
@@ -3210,137 +3057,6 @@ def _es_desafio_antibots(resp):
             and "challenge" in (resp.headers.get("content-security-policy") or "") + (resp.headers.get("cf-chl-bypass") or "")
     except Exception:
         return False
-
-
-def _revisar_link(url, domain, country=None):
-    """-> (estado, detalle). estado: 'ok' | 'aviso' | 'error'.
-
-    03-11-2026: reintenta fallas pasajeras (minisima.cl dio un 500 suelto) y
-    pide el mercado del pais (country=CL) para que Shopify Markets no mande al
-    servidor de EE.UU. a la version internacional (.cl -> .com)."""
-    pedido = url
-    if country:
-        pedido += ("&" if "?" in url else "?") + f"country={country}"
-    ultimo = None
-    for intento in range(3):
-        if intento:
-            time.sleep(2 * intento)
-        try:
-            r = requests.get(pedido, headers=HEADERS, timeout=15, allow_redirects=True, stream=True)
-            code = r.status_code
-            final = _norm_domain(r.url)
-            desafio = _es_desafio_antibots(r)
-            r.close()
-        except requests.exceptions.SSLError:
-            return "error", "Certificado de seguridad (https) invalido"
-        except requests.exceptions.TooManyRedirects:
-            return "error", "Redirige en circulo (demasiadas redirecciones)"
-        except requests.exceptions.Timeout:
-            ultimo = ("error", "No respondio en 15 segundos (3 intentos)")
-            continue
-        except requests.exceptions.ConnectionError:
-            ultimo = ("error", "El sitio no existe o no responde (dominio caido o mal escrito)")
-            continue
-        except Exception as e:
-            return "error", f"Error al abrir el link: {type(e).__name__}"
-        if desafio:
-            # El link esta bien; es la tienda la que bloquea robots.
-            return "aviso", ("Link correcto, pero la tienda bloquea robots (Cloudflare): queda en sugeridas, "
-                             "aunque al crawlear no traera prendas. Pidele su catalogo en Excel.")
-        if code >= 500 or code == 429:
-            ultimo = ("error", f"El link responde error {code} (3 intentos)")
-            continue
-        if code in (401, 403):
-            return "aviso", f"Respondio {code}: el sitio bloquea robots, puede costar crawlearlo"
-        if code >= 400:
-            return "error", f"El link responde error {code}" + (" (pagina no encontrada)" if code == 404 else "")
-        if final and final != domain and not final.endswith("." + domain) and not domain.endswith("." + final):
-            # Misma marca con otra terminacion (loraineholmes.cl -> .com): es
-            # su version internacional; Shopify la elige segun el pais.
-            if final.split(".")[0] == domain.split(".")[0]:
-                return "ok", f"Funciona (tiene version internacional en {final}; el robot lee los precios del pais elegido)"
-            return "aviso", f"Redirige a otro dominio: {final}"
-        return "ok", "Funciona"
-    return ultimo
-
-
-@app.route("/import-brands-excel", methods=["POST"])
-@login_required
-def import_brands_excel():
-    from concurrent.futures import ThreadPoolExecutor
-    country = load_active_country()
-    if not country:
-        return jsonify({"error": "Primero elige un pais"}), 400
-    f = request.files.get("file")
-    if not f or not f.filename:
-        return jsonify({"error": "No llego ningun archivo"}), 400
-    if not f.filename.lower().endswith((".xlsx", ".xlsm")):
-        return jsonify({"error": "El archivo debe ser Excel .xlsx (si es .xls o .csv, abrelo en Excel y guardalo como .xlsx)"}), 400
-    data = f.read(5 * 1024 * 1024 + 1)
-    if len(data) > 5 * 1024 * 1024:
-        return jsonify({"error": "El archivo pesa mas de 5 MB"}), 400
-    try:
-        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-        ws = wb.worksheets[0]
-        filas = [(i, r[0] if len(r) > 0 else None, r[1] if len(r) > 1 else None)
-                 for i, r in enumerate(ws.iter_rows(values_only=True), start=1)]
-        wb.close()
-    except Exception:
-        return jsonify({"error": "No se pudo leer el Excel. Revisa que no este danado ni protegido con clave."}), 400
-
-    filas = [(i, ("" if a is None else str(a)).strip(), ("" if b is None else str(b)).strip())
-             for i, a, b in filas if not (a in (None, "") and b in (None, ""))]
-    # Encabezado: si la primera fila no trae un link (ej. "Tienda | Link"), se omite
-    if filas and "." not in filas[0][2]:
-        filas = filas[1:]
-    if not filas:
-        return jsonify({"error": "La planilla esta vacia (columna A: nombre, columna B: link)"}), 400
-    if len(filas) > 500:
-        return jsonify({"error": f"La planilla tiene {len(filas)} filas; el maximo es 500 por carga"}), 400
-
-    active = load_active_brands(country)
-    en_activas = {_norm_domain(b["domain"]): b.get("name", "") for b in active}
-    en_sugeridas = {_norm_domain(b.get("domain")): b.get("name", "") for b in _visible_suggested(country, active)}
-
-    informe, por_revisar, vistos = [], [], {}
-    for fila, nombre, link in filas:
-        item = {"fila": fila, "nombre": nombre, "link": link}
-        url = link if link.lower().startswith("http") else "https://" + link
-        dom = _norm_domain(url)
-        if not nombre and not link:
-            continue
-        if not link:
-            item.update(estado="error", detalle="Falta el link (columna B)")
-        elif not nombre:
-            item.update(estado="error", detalle="Falta el nombre (columna A)")
-        elif " " in dom or "." not in dom or len(dom.rsplit(".", 1)[-1]) < 2:
-            item.update(estado="error", detalle="El link esta mal escrito")
-        elif dom in vistos:
-            item.update(estado="repetida", detalle=f"Repetida en la planilla (fila {vistos[dom]})")
-        elif dom in en_activas:
-            item.update(estado="existe", detalle=f"Ya existe en Marcas activas ({en_activas[dom]})")
-        elif dom in en_sugeridas:
-            item.update(estado="existe", detalle=f"Ya existe en Marcas sugeridas ({en_sugeridas[dom]})")
-        else:
-            item.update(url=url, domain=dom)
-            por_revisar.append(item)
-        if dom and dom not in vistos:
-            vistos[dom] = fila
-        informe.append(item)
-
-    with ThreadPoolExecutor(max_workers=12) as ex:
-        resultados = list(ex.map(lambda it: _revisar_link(it["url"], it["domain"], country), por_revisar))
-    nuevas = []
-    for it, (estado, detalle) in zip(por_revisar, resultados):
-        it.update(estado=estado, detalle=detalle)
-        if estado in ("ok", "aviso"):
-            nuevas.append({"name": it["nombre"].upper(), "domain": it["domain"], "url": it["url"]})
-    _return_to_suggested(nuevas, country)
-
-    for it in informe:
-        it.pop("url", None); it.pop("domain", None)
-    resumen = {k: sum(1 for it in informe if it["estado"] == k) for k in ("ok", "aviso", "error", "existe", "repetida")}
-    return jsonify({"status": "ok", "agregadas": len(nuevas), "resumen": resumen, "filas": informe})
 
 
 @app.route("/activate-brands", methods=["POST"])
@@ -3388,38 +3104,6 @@ def add_all_suggested():
     return jsonify({"status": "ok", "added": added, "total": len(active)})
 
 
-@app.route("/add-brand", methods=["POST"])
-@login_required
-def add_brand():
-    """Add a custom brand by URL"""
-    country = load_active_country()
-    data = request.get_json(silent=True) or {}
-    name = data.get("name", "").strip().upper()
-    url = data.get("url", "").strip()
-
-    if not name or not url:
-        return jsonify({"error": "Name and URL required"}), 400
-
-    # Ensure URL has protocol
-    if not url.startswith("http"):
-        url = "https://" + url
-
-    # Extract domain
-    from urllib.parse import urlparse
-    domain = urlparse(url).netloc.replace("www.", "")
-
-    active = load_active_brands(country)
-    # Check not already present
-    if any(b["domain"] == domain for b in active):
-        return jsonify({"error": "Brand already exists"}), 400
-
-    new_brand = {"name": name, "domain": domain, "url": url}
-    active.append(new_brand)
-    save_active_brands(active, country)
-
-    return jsonify({"status": "ok", "brand": new_brand})
-
-
 @app.route("/remove-brand", methods=["POST"])
 @login_required
 def remove_brand():
@@ -3446,67 +3130,6 @@ def remove_all_brands():
     # Clear curation session and cache
     clear_curation_session(country)
     return jsonify({"status": "ok", "count": 0})
-
-
-@app.route("/hide-brand", methods=["POST"])
-@login_required
-def hide_brand():
-    """Permanently hide a brand from the suggested list"""
-    country = load_active_country()
-    data = request.get_json(silent=True) or {}
-    domain = data.get("domain", "")
-    if not domain:
-        return jsonify({"error": "domain required"}), 400
-    _borrar_de_sugeridas([domain], country)  # borrar de verdad (05-11-2026)
-    hidden = load_hidden_brands(country)
-    # Also remove from active if present
-    active = load_active_brands(country)
-    active = [b for b in active if b["domain"] != domain]
-    save_active_brands(active, country)
-    return jsonify({"status": "ok", "hidden_count": len(hidden)})
-
-
-@app.route("/hide-brands", methods=["POST"])
-@login_required
-def hide_brands():
-    """Oculta VARIAS marcas sugeridas en una sola operacion (31-10-2026).
-
-    Antes habia que ir una por una con /hide-brand: una confirmacion y una
-    escritura a Firestore por marca. Esta ruta hace lo mismo para una lista,
-    con una sola lectura y una sola escritura. Es reversible igual que la
-    individual: "Restaurar N marcas eliminadas" llama a /unhide-brands.
-    """
-    country = load_active_country()
-    data = request.get_json(silent=True) or {}
-    domains = data.get("domains", [])
-    if not isinstance(domains, list):
-        return jsonify({"error": "domains debe ser una lista"}), 400
-    domains = [d.strip() for d in domains if isinstance(d, str) and d.strip()]
-    if not domains:
-        return jsonify({"error": "domains vacio"}), 400
-    if len(domains) > 500:
-        return jsonify({"error": "maximo 500 por llamada"}), 400
-
-    borradas = _borrar_de_sugeridas(domains, country)  # borrar de verdad (05-11-2026)
-    hidden = load_hidden_brands(country)
-
-    # Igual que /hide-brand: si alguna estaba activa, tambien sale de activas.
-    quitar = set(domains)
-    active = load_active_brands(country)
-    restantes = [b for b in active if b["domain"] not in quitar]
-    if len(restantes) != len(active):
-        save_active_brands(restantes, country)
-
-    return jsonify({"status": "ok", "hidden": borradas, "hidden_count": len(hidden)})
-
-
-@app.route("/unhide-brands", methods=["POST"])
-@login_required
-def unhide_brands():
-    """Restore all hidden brands back to suggested list"""
-    country = load_active_country()
-    save_hidden_brands([], country)
-    return jsonify({"status": "ok"})
 
 
 @app.route("/change-country", methods=["POST"])

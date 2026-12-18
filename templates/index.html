@@ -135,7 +135,7 @@
         <!-- Step 2: Brand selection -->
         <div class="card" id="step2">
             <h2><span class="step-number">1</span> Seleccionar marcas</h2>
-            <p>Elige las marcas que quieres crawlear. Puedes agregar sugeridas o escribir nuevas.</p>
+            <p>Elige las marcas que quieres crawlear. Las sugeridas son las del <b>Directorio de tiendas</b> del admin marcadas como <b>Cumple</b>; las marcas nuevas se agregan y se evalúan allá.</p>
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                 <div style="font-size: 12px; color: #888; text-transform: uppercase; letter-spacing: 1px;">Marcas activas</div>
                 {% if active_brands %}
@@ -156,26 +156,11 @@
             <div style="text-align:center; padding:12px; font-size:13px; color:#aaa;">Ninguna marca seleccionada</div>
             {% endif %}
             <hr class="section-divider">
-            <div style="font-size: 12px; color: #888; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px;">Agregar marca nueva</div>
-            <div class="custom-brand-form">
-                <input type="text" id="brandName" placeholder="Nombre (ej: SCALPERS)">
-                <input type="text" id="brandUrl" placeholder="URL (ej: scalperscompany.com)">
-                <button class="btn btn-primary btn-small" onclick="addCustomBrand()">+</button>
-            </div>
-            <div style="display:flex; align-items:center; gap:10px; margin:-4px 0 12px;">
-                <button class="btn btn-small" id="excelBtn" onclick="document.getElementById('excelFile').click()" style="font-size: 12px; padding: 7px 14px; background: white; color: #1c1c1e; border: 1.5px solid #1c1c1e;">Cargar Excel</button>
-                <span style="font-size: 11px; color: #999;">Columna A: nombre de la tienda · Columna B: link</span>
-                <input type="file" id="excelFile" accept=".xlsx,.xlsm" style="display:none" onchange="importExcel(this)">
-            </div>
-            <div id="excelReport" style="display:none; margin-bottom: 12px; border: 1px solid #eee; border-radius: 12px; padding: 14px; font-size: 13px;"></div>
-            <hr class="section-divider">
             {% if suggested_brands %}
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                 <div style="font-size: 12px; color: #888; text-transform: uppercase; letter-spacing: 1px;">Marcas sugeridas (<span id="sugCount">{{ suggested_brands|length }}</span>)</div>
                 <div style="display:flex; gap:6px; align-items:center;">
-                    <button class="btn btn-small" id="sugQuitarSel" onclick="hideSelectedBrands()" style="font-size: 11px; padding: 5px 12px; background: #fce4ec; color: #c62828; border: none; display:none;">Quitar seleccionadas (<span id="sugSelCount">0</span>)</button>
                     <button class="btn btn-primary btn-small" id="sugActivarSel" onclick="activateSelectedBrands()" style="font-size: 11px; padding: 6px 14px; display:none;">Activar seleccionadas (<span id="sugActCount">0</span>)</button>
-                    <button class="btn btn-small" onclick="hideAllSuggested()" style="font-size: 11px; padding: 5px 12px; background: #fce4ec; color: #c62828; border: none;">Quitar todas</button>
                     <button class="btn btn-primary btn-small" onclick="addAllSuggested()" style="font-size: 11px; padding: 6px 14px;">Agregar todas</button>
                 </div>
             </div>
@@ -195,19 +180,14 @@
                         <span class="domain">{{ brand.domain }}</span>
                     </div>
                     <div style="display:flex; align-items:center; gap:8px;">
-                        {% if brand.store_id %}
-                        <a class="add-btn" href="/tienda/{{ brand.store_id }}" onclick="event.stopPropagation()" style="text-decoration:none" title="Ya está en MODÈR: muestra solo sus prendas nuevas">En MODÈR · curar lo nuevo →</a>
-                        {% else %}
                         <span class="add-btn" onclick="addSuggested(this.closest('.brand-suggestion').dataset.name, this.closest('.brand-suggestion').dataset.domain, this.closest('.brand-suggestion').dataset.url, this.closest('.brand-suggestion'))">+ Agregar</span>
-                        {% endif %}
-                        <span onclick="event.stopPropagation(); hideBrand(this.closest('.brand-suggestion').dataset.domain, this.closest('.brand-suggestion'))" style="cursor:pointer; font-size:14px; opacity:0.3; padding:4px;" title="Eliminar del registro">🗑</span>
                     </div>
                 </div>
                 {% endfor %}
             </div>
             {% else %}
             <div style="text-align: center; padding: 16px; font-size: 13px; color: #aaa;">
-                No hay marcas sugeridas. Agrega una nueva arriba.
+                No hay marcas sugeridas: en el admin, Curaduría → Directorio de tiendas, marca como <b>Cumple</b> las que quieras curar.
             </div>
             {% endif %}
         </div>
@@ -259,100 +239,6 @@
     </div>
 
     <script>
-        function addCustomBrand() {
-            const name = document.getElementById('brandName').value.trim();
-            const url = document.getElementById('brandUrl').value.trim();
-            if (!name || !url) { alert('Ingresa nombre y URL'); return; }
-            // 31-10-2026 — ya no la activa: la deja en Marcas sugeridas.
-            fetch('/suggest-brand', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name, url })
-            })
-            .then(r => r.json())
-            .then(data => {
-                if (data.error) { alert(data.error); return; }
-                location.reload();
-            });
-        }
-
-        // Cargar marcas desde Excel (31-10-2026): el robot visita cada link y
-        // solo agrega a sugeridas las que responden. Informe fila por fila.
-        function importExcel(input) {
-            const file = input.files && input.files[0];
-            input.value = '';
-            if (!file) return;
-            const box = document.getElementById('excelReport');
-            const btn = document.getElementById('excelBtn');
-            btn.disabled = true;
-            btn.textContent = 'Revisando links…';
-            box.style.display = '';
-            box.textContent = 'Leyendo «' + file.name + '» y abriendo cada link. Puede tardar hasta un minuto.';
-            const fd = new FormData();
-            fd.append('file', file);
-            fetch('/import-brands-excel', { method: 'POST', body: fd })
-                .then(r => r.json())
-                .then(data => {
-                    if (data.error) { box.textContent = '⚠ ' + data.error; return; }
-                    renderExcelReport(box, data);
-                })
-                .catch(err => { box.textContent = '⚠ No se pudo cargar: ' + err.message; })
-                .finally(() => { btn.disabled = false; btn.textContent = 'Cargar Excel'; });
-        }
-        function renderExcelReport(box, data) {
-            const r = data.resumen;
-            const ETQ = { ok: ['Agregada', '#2e7d32'], aviso: ['Agregada · revisar', '#b26a00'],
-                          error: ['Link con error', '#c62828'], existe: ['Ya existe', '#666'], repetida: ['Repetida', '#666'] };
-            while (box.firstChild) box.removeChild(box.firstChild);
-            const h = document.createElement('div');
-            h.style.cssText = 'font-weight:600; margin-bottom:8px;';
-            h.textContent = data.agregadas + ' marca' + (data.agregadas === 1 ? '' : 's') + ' agregada' + (data.agregadas === 1 ? '' : 's') + ' a sugeridas';
-            box.appendChild(h);
-            const sub = document.createElement('div');
-            sub.style.cssText = 'color:#666; font-size:12px; margin-bottom:10px;';
-            sub.textContent = [r.error ? r.error + ' con link incorrecto o caído' : '', r.aviso ? r.aviso + ' para revisar' : '',
-                               r.existe ? r.existe + ' ya existían' : '', r.repetida ? r.repetida + ' repetidas en la planilla' : '']
-                               .filter(Boolean).join(' · ') || 'Todos los links funcionan.';
-            box.appendChild(sub);
-            // Primero lo que hay que corregir
-            const orden = { error: 0, aviso: 1, existe: 2, repetida: 3, ok: 4 };
-            const filas = data.filas.slice().sort((a, b) => orden[a.estado] - orden[b.estado] || a.fila - b.fila);
-            const wrap = document.createElement('div');
-            wrap.style.cssText = 'max-height:320px; overflow:auto;';
-            const t = document.createElement('table');
-            t.style.cssText = 'width:100%; border-collapse:collapse; font-size:12px;';
-            const head = t.insertRow();
-            ['Fila', 'Tienda', 'Link', 'Resultado'].forEach(x => {
-                const th = document.createElement('th'); th.textContent = x;
-                th.style.cssText = 'text-align:left; color:#999; font-weight:500; padding:4px 6px; border-bottom:1px solid #eee; position:sticky; top:0; background:white;';
-                head.appendChild(th);
-            });
-            filas.forEach(f => {
-                const tr = t.insertRow();
-                [String(f.fila), f.nombre, f.link].forEach(x => {
-                    const td = tr.insertCell(); td.textContent = x;
-                    td.style.cssText = 'padding:5px 6px; border-bottom:1px solid #f5f5f5; word-break:break-all;';
-                });
-                const td = tr.insertCell();
-                td.style.cssText = 'padding:5px 6px; border-bottom:1px solid #f5f5f5;';
-                const b = document.createElement('div');
-                b.textContent = ETQ[f.estado][0];
-                b.style.cssText = 'font-weight:600; color:' + ETQ[f.estado][1];
-                const d = document.createElement('div');
-                d.textContent = f.detalle; d.style.color = '#888';
-                td.appendChild(b); if (f.estado !== 'ok' || f.detalle !== 'Funciona') td.appendChild(d);
-            });
-            wrap.appendChild(t);
-            box.appendChild(wrap);
-            const ok = document.createElement('button');
-            ok.className = 'btn btn-primary btn-small';
-            ok.style.cssText = 'margin-top:10px; font-size:12px; padding:7px 14px;';
-            ok.textContent = data.agregadas ? 'Ver en Marcas sugeridas' : 'Cerrar';
-            ok.onclick = () => location.reload();
-            box.appendChild(ok);
-        }
-
-        // 18-11-2026: filtra las sugeridas por nombre o dominio (sin tildes ni mayúsculas).
         function sinTildes(t) { return (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim(); }
         function filtrarSugeridas(q) {
             const k = sinTildes(q);
@@ -384,10 +270,10 @@
         function addSuggested(name, domain, url, el) {
             if (el.classList.contains('added')) return;
             el.style.opacity = '0.5';
-            fetch('/add-brand', {
+            fetch('/activate-brands', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: name, url: url })
+                body: JSON.stringify({ brands: [{ name: name, domain: domain, url: url }] })
             })
             .then(r => {
                 if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -417,7 +303,6 @@
         }
 
         // Fix (31-10-2026) — quitar varias sugeridas a la vez. Ocultar es
-        // 05-11-2026: borra de verdad; se recuperan cargandolas desde el Excel.
         function sugDominios(soloMarcadas) {
             const filas = document.querySelectorAll("#suggestedList .brand-suggestion");
             return Array.from(filas)
@@ -427,9 +312,6 @@
         }
         function updateSugSel() {
             const n = sugDominios(true).length;
-            const btn = document.getElementById("sugQuitarSel");
-            document.getElementById("sugSelCount").textContent = n;
-            btn.style.display = n ? "" : "none";
             document.getElementById("sugActCount").textContent = n;
             document.getElementById("sugActivarSel").style.display = n ? "" : "none";
         }
@@ -453,57 +335,6 @@
             .catch(err => alert("Error al activar: " + err.message))
             .finally(() => location.reload());
         }
-        function ocultarVarias(domains) {
-            if (!domains.length) return;
-            document.body.style.opacity = "0.5";
-            document.body.style.pointerEvents = "none";
-            fetch("/hide-brands", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ domains })
-            }).finally(() => location.reload());
-        }
-        function hideSelectedBrands() {
-            const d = sugDominios(true);
-            if (!d.length) return;
-            if (!confirm("¿Quitar " + d.length + " marca" + (d.length > 1 ? "s" : "") + " de las sugeridas?\n\nSe borran: para recuperarlas, vuelve a cargarlas desde el Excel.")) return;
-            ocultarVarias(d);
-        }
-        function hideAllSuggested() {
-            const d = sugDominios(false);
-            if (!d.length) return;
-            if (!confirm("¿Quitar las " + d.length + " marcas sugeridas?\n\nSe borran: para recuperarlas, vuelve a cargarlas desde el Excel.")) return;
-            ocultarVarias(d);
-        }
-        function hideBrand(domain, el) {
-            if (!confirm('¿Borrar esta marca de las sugeridas? Para recuperarla, vuelve a cargarla desde el Excel.')) return;
-            el.style.opacity = '0.3';
-            el.style.pointerEvents = 'none';
-            fetch('/hide-brand', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ domain })
-            }).then(() => {
-                el.style.transition = 'all 0.3s';
-                el.style.maxHeight = '0';
-                el.style.padding = '0';
-                el.style.overflow = 'hidden';
-                setTimeout(() => {
-                    el.remove();
-                    const n = document.getElementById('sugCount');
-                    if (n) n.textContent = document.querySelectorAll('#suggestedList .brand-suggestion').length;
-                }, 350);
-            });
-        }
-
-        function unhideAllBrands() {
-            fetch('/unhide-brands', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: '{}'
-            }).then(() => location.reload());
-        }
-
         function removeAllBrands() {
             if (!confirm('¿Quitar todas las marcas? Podrás volver a seleccionar.')) return;
             document.body.style.opacity = '0.5';
@@ -602,12 +433,6 @@
             fetch('/change-country', { method: 'POST' }).then(() => location.reload());
         }
 
-        var brandUrlEl = document.getElementById('brandUrl');
-        if (brandUrlEl) {
-            brandUrlEl.addEventListener('keydown', function(e) {
-                if (e.key === 'Enter') addCustomBrand();
-            });
-        }
     </script>
     {% endif %}
 </body>
