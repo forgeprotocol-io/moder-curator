@@ -3937,6 +3937,19 @@ def save_order():
     })
 
 
+def _pedir_etiquetado(db, store_id, ids, por):
+    """18-12-2026: pide a la Cloud Function `etiquetarPrendasNuevas` que etiquete
+    SOLO estas prendas (material, color, 6 etiquetas, ocasiones, precio), y solo
+    en campos vacíos. Nunca pisa lo que una prenda ya tiene."""
+    if not ids:
+        return
+    try:
+        db.collection("etiquetar_pendiente").document(f"{store_id}__{int(time.time() * 1000)}").set(
+            {"storeId": store_id, "ids": list(ids)[:400], "por": por, "creadoEl": datetime.utcnow().isoformat(timespec="seconds") + "Z"})
+    except Exception as e:
+        log_error_to_firestore("pedir_etiquetado", str(e)[:300], {"store": store_id})
+
+
 @app.route("/upload_to_admin", methods=["POST"])
 @login_required
 def upload_to_admin():
@@ -4180,7 +4193,7 @@ def upload_to_admin():
                 tx.set(ref, {"name": nombre, "products": productos, "isActive": True, "country": country,
                              "curationRank": rank_nuevo, "order": rank_nuevo,
                              "createdAt": _fs.SERVER_TIMESTAMP, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": usuario})
-                return "nueva", len(productos)
+                return "nueva", [p["id"] for p in productos]
             actuales = list((snap.to_dict() or {}).get("products") or [])
             ya = {_slug_de_url(p.get("url", "")) for p in actuales}
             nuevos, vistos = [], set()
@@ -4191,7 +4204,7 @@ def upload_to_admin():
                 vistos.add(sl)
                 nuevos.append(_prenda(p, f"{store_id}_c{base}_{i}"))
             if not nuevos:
-                return "sin_cambios", 0
+                return "sin_cambios", []
             # Las nuevas van primero (order 1..k). Las que ya estaban no se reordenan:
             # solo su número de posición se corre en k, así conservan su orden relativo.
             k_ = len(nuevos)
@@ -4206,10 +4219,11 @@ def upload_to_admin():
                    {"storeId": store_id, "el": ahora, "por": usuario, "motivo": "robot · Guardar en MODÈR", "antes": snap.to_dict() or {}})
             # update() solo de estos tres campos: el resto de la ficha no se toca.
             tx.update(ref, {"products": nuevos + actuales, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": usuario})
-            return "actualizada", k_
+            return "actualizada", [p["id"] for p in nuevos]
 
         try:
-            tipo, n = _guardar(db.transaction())
+            tipo, ids_nuevas = _guardar(db.transaction())
+            n = len(ids_nuevas)
         except Exception as e:
             log_error_to_firestore("upload_to_admin", str(e)[:300], {"store": store_id})
             return jsonify({"status": "error", "error": f"No se pudo guardar {nombre}. Las tiendas anteriores quedaron guardadas; intenta de nuevo.",
@@ -4221,6 +4235,7 @@ def upload_to_admin():
         resumen["agregadas"] += n
         written_stores.append(store_id)
         tiendas_tocadas[store_id] = nombre
+        _pedir_etiquetado(db, store_id, ids_nuevas, usuario)
         try:
             _registrar(store_id, nombre, {_slug_de_url(p.get("url", "")): ("aceptada", p.get("url", ""), p.get("title", ""), p.get("image_url", ""), p.get("price", ""))
                                           for p in prods_robot})
@@ -4390,13 +4405,15 @@ def guardar_tienda(store_id):
                 "porCurar": _fs.Increment(-len(validas)), "aceptadas": _fs.Increment(len(validas) - rech),
                 "rechazadas": _fs.Increment(rech), "ultimaCuraduria": ahora, "ultimaCuraduriaPor": f"robot_{usuario}",
             }, merge=True)
-        return len(nuevos), rech
+        return [p["id"] for p in nuevos], rech
 
     try:
-        agregadas, rechazadas = _guardar(db.transaction())
+        ids_nuevas, rechazadas = _guardar(db.transaction())
+        agregadas = len(ids_nuevas)
     except Exception as e:
         log_error_to_firestore("guardar_tienda", str(e)[:300], {"store": store_id})
         return jsonify({"status": "error", "error": "No se pudo guardar. No se cambió nada; intenta de nuevo."}), 500
+    _pedir_etiquetado(db, store_id, ids_nuevas, f"robot_{usuario}")
     return jsonify({"status": "ok", "agregadas": agregadas, "rechazadas": rechazadas})
 
 @app.route("/cancel-curation", methods=["POST"])
