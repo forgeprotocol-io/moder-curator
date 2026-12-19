@@ -3289,6 +3289,10 @@ def curate():
         urls_esta = {_norm_url(p["product_url"]) for p in de_esta}
         revisados = len(urls_esta & processed_urls)
         aceptados = len({_norm_url(a.get("product_url", "")) for a in session.get("accepted", [])} & urls_esta)
+        # 19-12-2026 (fundador): si hay aprobadas, directo al Paso 4 (la pantalla
+        # «Todos los productos han sido revisados» sobraba). Sin aprobadas, se muestra.
+        if aceptados:
+            return redirect(url_for("order_view"))
         return render_template("done.html",
                                accepted_count=aceptados,
                                total=revisados)
