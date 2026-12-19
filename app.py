@@ -3283,9 +3283,15 @@ def curate():
         if brand_filter:
             # No more in this brand, but maybe others
             return redirect(url_for("curate"))
+        # 19-12-2026: contar SOLO lo revisado de las marcas de esta curaduría
+        # (antes «total» era todo el caché del país, con marcas de otras sesiones).
+        de_esta = [p for p in products if not active_brand_names or p.get("brand", "") in active_brand_names]
+        urls_esta = {_norm_url(p["product_url"]) for p in de_esta}
+        revisados = len(urls_esta & processed_urls)
+        aceptados = len({_norm_url(a.get("product_url", "")) for a in session.get("accepted", [])} & urls_esta)
         return render_template("done.html",
-                               accepted_count=len(session.get("accepted", [])),
-                               total=len(products))
+                               accepted_count=aceptados,
+                               total=revisados)
 
     current = dict(remaining[0])  # copia: no tocar la lista compartida
     current["_previous_count"] = len(session.get("previous_rows", []))
