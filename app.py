@@ -3981,9 +3981,46 @@ def curar_tienda(store_id):
     if not s.exists:
         return ("Esa tienda no existe en MODÈR.", 404)
     items = _por_curar(db, store_id)
-    return render_template("tienda.html", store_id=store_id,
-                           store_name=(s.to_dict() or {}).get("name") or store_id,
-                           items=[{k: i[k] for k in ("slug", "url", "titulo", "foto", "precio")} for i in items])
+    datos = s.to_dict() or {}
+    nombre = str(datos.get("name") or store_id).strip()
+    if not items:
+        return render_template("tienda.html", store_id=store_id, store_name=nombre, items=[])
+    # 19-12-2026 (fundador): una tienda que ya está en MODÈR se cura con el MISMO
+    # robot de siempre (prenda por prenda, Aceptar / Tendencia / Rechazar, deshacer,
+    # Paso 4 y «Guardar en MODÈR», que suma sin reescribir y deja el registro).
+    # En vez de crawlear la web entera, las prendas a curar son SOLO las que la
+    # revisión diaria anotó «por curar». Quedan como si fueran el crawl de esa marca.
+    if crawl_lock.locked():
+        return ("Hay una lectura de tiendas en curso. Espera a que termine y vuelve a abrir la tienda.", 409)
+    country = str(datos.get("country") or "CL").upper()
+    if country not in COUNTRIES:
+        country = "CL"
+    if load_active_country() != country:
+        save_active_country(country)
+    prods = []
+    for i in items:
+        if not str(i.get("url") or "").lower().startswith(("https://", "http://")):
+            continue
+        foto = i["foto"] if str(i.get("foto") or "").lower().startswith(("https://", "http://")) else ""
+        digitos = "".join(ch for ch in str(i.get("precio") or "") if ch.isdigit())
+        prods.append({"product_url": i["url"], "brand": nombre, "name": i.get("titulo") or "",
+                      "image_url": foto, "all_images": [foto] if foto else [], "price": digitos,
+                      "category": "", "tags": [], "description": "", "variants": []})
+    # El cache es por usuaria: se reemplazan solo las prendas de esta marca y se
+    # conserva lo que haya de otras marcas (un crawl a medio curar no se pierde).
+    cache_file = get_cache_file_for_country(country)
+    otras = [p for p in (_get_cached_products(country) or []) if str(p.get("brand", "")).strip() != nombre]
+    tmp_path = cache_file + ".tmp"
+    with open(tmp_path, "w") as f:
+        json.dump({"products": otras + prods, "crawled_at": datetime.now().isoformat(), "tienda": store_id}, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, cache_file)
+    with _global_cache_lock:
+        _products_cache.pop(cache_file, None)
+    dom = _norm_domain(prods[0]["product_url"]) if prods else ""
+    save_active_brands([{"name": nombre, "domain": dom, "url": f"https://{dom}" if dom else ""}], country)
+    return redirect(url_for("curate"))
 
 
 @app.route("/tienda/<store_id>/guardar", methods=["POST"])
