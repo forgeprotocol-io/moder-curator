@@ -3470,11 +3470,57 @@ def action():
     return jsonify({"status": "ok", "accepted": len(session["accepted"])})
 
 
+def _podar_ya_guardadas(session):
+    """19-12-2026 (fundador): el Paso 4 muestra SOLO lo que falta guardar. Las
+    aprobadas que ya están en MODÈR (de curadurías anteriores ya guardadas) salen
+    de la sesión y pasan a «conocidas» (previous_urls): no vuelven a pedirse para
+    curar y no cuentan como rechazadas. Se reconoce la prenda por dominio + slug,
+    o por nombre de la tienda + slug (el dominio puede ser el .myshopify.com)."""
+    try:
+        from firestore_storage import _get_db
+        db = _get_db()
+        if db is None:
+            return session
+        from urllib.parse import urlparse
+        import unicodedata as _u
+        def _h(u):
+            try:
+                return urlparse(str(u)).netloc.lower().removeprefix("www.")
+            except Exception:
+                return ""
+        def _nn(n):
+            d = _u.normalize("NFKD", str(n or "").lower())
+            return "".join(c for c in d if c.isalnum() and not _u.combining(c))
+        por_host, por_nombre = set(), set()
+        for d in db.collection("stores").select(["name", "products"]).stream():
+            x = d.to_dict() or {}
+            nom = _nn(x.get("name"))
+            for p in x.get("products") or []:
+                sl = _slug_de_url(p.get("url", ""))
+                if sl:
+                    por_host.add((_h(p.get("url")), sl))
+                    por_nombre.add((nom, sl))
+        acc = session.get("accepted", [])
+        ya = [a for a in acc if (_h(a.get("product_url")), _slug_de_url(a.get("product_url", ""))) in por_host
+              or (_nn(a.get("brand")), _slug_de_url(a.get("product_url", ""))) in por_nombre]
+        if not ya:
+            return session
+        ids = {id(a) for a in ya}
+        session["accepted"] = [a for a in acc if id(a) not in ids]
+        conocidas = {_norm_url(u) for u in session.get("previous_urls", [])}
+        session["previous_urls"] = list(session.get("previous_urls", [])) + [
+            a.get("product_url", "") for a in ya if a.get("product_url") and _norm_url(a["product_url"]) not in conocidas]
+        save_session(session)
+    except Exception as e:
+        log_error_to_firestore("podar_ya_guardadas", str(e)[:300], {})
+    return session
+
+
 @app.route("/order")
 @login_required
 def order_view():
     """Muestra la UI del Paso 4: reordenar marcas aprobadas y sus productos."""
-    session = load_session()
+    session = _podar_ya_guardadas(load_session())
     country = load_active_country()
 
     # Determinar el orden inicial de marcas: preferir un override previo que el
