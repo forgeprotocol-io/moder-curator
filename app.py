@@ -4018,6 +4018,13 @@ def curar_tienda(store_id):
     os.replace(tmp_path, cache_file)
     with _global_cache_lock:
         _products_cache.pop(cache_file, None)
+    # 19-12-2026: si una prenda volvió a «por curar» (p. ej. el admin la devolvió con
+    # «Volver a curar»), un rechazo viejo de esta misma sesión no debe esconderla.
+    vuelven = {_norm_url(p["product_url"]) for p in prods}
+    ses = load_session()
+    if any(_norm_url(u) in vuelven for u in ses.get("rejected", [])):
+        ses["rejected"] = [u for u in ses.get("rejected", []) if _norm_url(u) not in vuelven]
+        save_session(ses)
     dom = _norm_domain(prods[0]["product_url"]) if prods else ""
     save_active_brands([{"name": nombre, "domain": dom, "url": f"https://{dom}" if dom else ""}], country)
     return redirect(url_for("curate"))
