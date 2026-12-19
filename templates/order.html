@@ -195,7 +195,7 @@
         {% if brand_count == 0 %}
         <div class="empty-state">
             <p>No hay productos aprobados todavía.</p>
-            <a href="/" class="btn btn-secondary" style="margin-top: 16px">← Volver al inicio</a>
+            <a href="https://moder.studio/admin" class="btn btn-secondary" style="margin-top: 16px">← Volver al admin</a>
         </div>
         {% else %}
         <div id="brands-container">
@@ -255,7 +255,7 @@
     <div class="footer">
         <div class="footer-inner">
             <div class="footer-note">Los cambios se guardan automáticamente al reordenar o editar.</div>
-            <a href="/" class="btn btn-secondary">Cancelar</a>
+            <a href="https://moder.studio/admin" class="btn btn-secondary">Cancelar</a>
             <button class="btn btn-primary" onclick="saveAndUpload(this)">☁️ Guardar en MODÈR</button>
         </div>
     </div>
@@ -377,10 +377,10 @@
                 '<div style="text-align:center;padding:72px 0 24px">' +
                   '<div style="font-size:44px;line-height:1">✓</div>' +
                   '<h1 class="title" style="margin-top:18px">Curaduría guardada</h1>' +
-                  '<p class="subtitle" style="margin:0 auto;max-width:520px">Las prendas ya están en MODÈR. Las etiquetas que propone la IA se aceptan en el admin → Curaduría → Etiquetas por revisar.</p>' +
+                  '<p class="subtitle" style="margin:0 auto;max-width:520px">Las prendas ya están en MODÈR. Las etiquetas que propone la IA se aceptan en el admin → Curaduría → Etiquetas por revisar. Ya puedes cerrar esta pestaña.</p>' +
                 '</div>' +
                 (det.length ? '<ul style="list-style:none;padding:0;margin:0 auto;max-width:620px;border-bottom:1px solid #eee">' + det.map(fila).join('') + '</ul>' : '') +
-                '<div style="text-align:center;margin-top:32px"><a href="/" class="btn btn-primary">Volver al inicio</a></div>';
+                '<div style="text-align:center;margin-top:32px"><a href="https://moder.studio/admin" class="btn btn-primary">Volver al admin</a></div>';
             const f = document.querySelector('.footer'); if (f) f.remove();
             window.scrollTo(0, 0);
         }
