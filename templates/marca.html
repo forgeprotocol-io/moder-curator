@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#fafafa">
+    <title>MODÈR Curator — {{ marca.name }}</title>
+    <!-- 19-12-2026 (fundador): «Curar ↗» del Directorio. Se elige el país y el robot lee
+         el catálogo y abre directo las prendas. Reemplaza la pantalla de inicio. -->
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #fafafa; color: #1c1c1e; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px max(20px, env(safe-area-inset-left)); }
+        .caja { background: #fff; border-radius: 18px; padding: 36px 32px; width: 100%; max-width: 520px; text-align: center; box-shadow: 0 2px 18px rgba(0,0,0,.05); }
+        .logo { font-family: 'Times New Roman', serif; font-size: 13px; letter-spacing: 5px; color: #888; margin-bottom: 22px; }
+        h1 { font-family: 'Times New Roman', serif; font-size: 30px; letter-spacing: 2px; font-weight: 400; text-wrap: balance; }
+        .web { font-size: 13px; color: #888; margin-top: 6px; }
+        .web a { color: inherit; }
+        .label { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: #888; margin: 28px 0 12px; }
+        .paises { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+        .pais { padding: 10px 16px; border-radius: 24px; border: 1.5px solid #ddd; background: #fff; font-size: 14px; cursor: pointer; touch-action: manipulation; }
+        .pais.on { background: #1c1c1e; color: #fff; border-color: #1c1c1e; }
+        .btn { display: inline-block; margin-top: 28px; padding: 14px 26px; border-radius: 26px; font-size: 14px; font-weight: 600; cursor: pointer; border: 1.5px solid #1c1c1e; background: #1c1c1e; color: #fff; text-decoration: none; touch-action: manipulation; }
+        .btn:disabled { opacity: .45; cursor: default; }
+        .volver { display: block; margin-top: 16px; font-size: 13px; color: #888; }
+        .progreso { margin-top: 26px; display: none; }
+        .barra { height: 6px; background: #eee; border-radius: 3px; overflow: hidden; }
+        .barra div { height: 100%; width: 4%; background: #1c1c1e; transition: width .4s; }
+        .msg { font-size: 13px; color: #666; margin-top: 10px; min-height: 1.4em; }
+        .error { color: #a8443a; }
+    </style>
+</head>
+<body>
+    <div class="caja">
+        <div class="logo">MODÈR · CURADURÍA</div>
+        <h1>{{ marca.name }}</h1>
+        <div class="web"><a href="{{ marca.url }}" target="_blank" rel="noopener">{{ marca.domain }}</a></div>
+
+        <div id="elegir">
+            <div class="label">¿De qué país es la tienda?</div>
+            <div class="paises">
+                {% for code, c in countries.items() %}
+                <button type="button" class="pais {% if code == pais %}on{% endif %}" data-pais="{{ code }}">{{ c.flag }} {{ c.name }}</button>
+                {% endfor %}
+            </div>
+            <button type="button" class="btn" id="leer">Leer catálogo y curar</button>
+            <a class="volver" href="https://moder.studio/admin">Volver al admin</a>
+        </div>
+
+        <div class="progreso" id="progreso">
+            <div class="barra"><div id="barra"></div></div>
+            <div class="msg" id="msg">Leyendo el catálogo…</div>
+        </div>
+    </div>
+    <script>
+        const CRM = {{ crm_id|tojson }};
+        let PAIS = {{ pais|tojson }};
+        document.querySelectorAll('.pais').forEach(b => b.addEventListener('click', () => {
+            PAIS = b.dataset.pais;
+            document.querySelectorAll('.pais').forEach(x => x.classList.toggle('on', x === b));
+        }));
+        const msg = (t, err) => { const m = document.getElementById('msg'); m.textContent = t; m.classList.toggle('error', !!err); };
+        const fallo = (t) => { msg(t, true); document.getElementById('leer').disabled = false; document.getElementById('elegir').style.display = ''; };
+        document.getElementById('leer').addEventListener('click', async () => {
+            document.getElementById('leer').disabled = true;
+            document.getElementById('elegir').style.display = 'none';
+            document.getElementById('progreso').style.display = 'block';
+            msg('Preparando…');
+            try {
+                const r = await fetch('/marca/' + encodeURIComponent(CRM) + '/leer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ country: PAIS }) });
+                const d = await r.json();
+                if (d.redirect) { location.href = d.redirect; return; }
+                if (!r.ok || d.error) return fallo(d.error || 'No se pudo preparar la marca');
+                const c = await fetch('/crawl', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                const cd = await c.json();
+                if (!c.ok || cd.error) return fallo(cd.error || 'No se pudo leer el catálogo');
+            } catch (e) { return fallo('Sin conexión con el robot. Intenta de nuevo.'); }
+            const t = setInterval(async () => {
+                try {
+                    const p = await (await fetch('/crawl-progress')).json();
+                    msg((p.message || 'Leyendo el catálogo…') + (p.products_found ? ` · ${p.products_found} productos` : ''));
+                    if (p.brand_total > 0) document.getElementById('barra').style.width = Math.max(4, Math.round(p.brand_idx / p.brand_total * 100)) + '%';
+                    if (p.done) {
+                        clearInterval(t);
+                        if (p.status === 'error') return fallo('❌ ' + (p.message || 'Error al leer el catálogo'));
+                        document.getElementById('barra').style.width = '100%';
+                        msg('Listo. Abriendo las prendas…');
+                        location.href = '/curate';
+                    }
+                } catch (e) { /* corte momentáneo: se sigue intentando */ }
+            }, 2000);
+        });
+    </script>
+</body>
+</html>

@@ -59,7 +59,7 @@ def login_required(f):
     def decorated(*args, **kwargs):
         if not flask_session.get("logged_in"):
             # 18-12-2026: si venía del admin a curar una tienda, vuelve ahí al entrar.
-            if request.method == "GET" and request.path.startswith("/tienda/"):
+            if request.method == "GET" and request.path.startswith(("/tienda/", "/marca/")):
                 flask_session["volver_a"] = request.path
             return redirect(url_for("login_page"))
         return f(*args, **kwargs)
@@ -113,6 +113,8 @@ SESSION_FILE = os.path.join(DATA_DIR, "session.json")
 DEFAULT_BRANDS = []  # Vacío — el usuario elige desde las sugeridas o agrega manualmente
 
 # ─── Countries ──────────────────────────────────────────────────────────
+ADMIN_URL = "https://moder.studio/admin"
+
 COUNTRIES = {
     "CL": {"name": "Chile", "flag": "🇨🇱", "currency": "CLP"},
     "AR": {"name": "Argentina", "flag": "🇦🇷", "currency": "ARS"},
@@ -2953,8 +2955,13 @@ def _tienda_de_marca(brand, tiendas):
 @login_required
 def index():
     volver = flask_session.pop("volver_a", "")
-    if volver.startswith("/tienda/") and "//" not in volver:
+    if volver.startswith(("/tienda/", "/marca/")) and "//" not in volver:
         return redirect(volver)
+    # 19-12-2026 (fundador): la pantalla de inicio del robot ya no se usa: todo se
+    # empieza desde el admin (Curar ↗ en el Directorio, o Curar en el robot ↗).
+    # ?inicio=1 la deja abrir igual, solo para soporte.
+    if request.args.get("inicio") != "1":
+        return redirect(ADMIN_URL)
     country = load_active_country()
     if not country:
         return render_template("index.html",
@@ -3031,8 +3038,39 @@ def marca_del_directorio(crm_id):
     sid = _tienda_de_marca(marca, tiendas)
     if sid:   # ya está en MODÈR: solo lo nuevo
         return redirect(f"/tienda/{sid}")
+    # 19-12-2026 (fundador): sin pasar por el inicio del robot. Se elige el país y el
+    # robot lee el catálogo y abre directo las prendas para curar.
+    return render_template("marca.html", crm_id=crm_id, marca=marca, pais=country, countries=COUNTRIES)
+
+
+@app.route("/marca/<crm_id>/leer", methods=["POST"])
+@login_required
+def marca_leer(crm_id):
+    """19-12-2026: deja esa marca como la única activa en el país elegido (lo que
+    sigue es /crawl, desde la misma pantalla)."""
+    import re as _re
+    if not _re.fullmatch(r"[A-Za-z0-9_-]{1,64}", crm_id or ""):
+        return jsonify({"error": "Marca inválida"}), 400
+    country = str((request.get_json(silent=True) or {}).get("country") or "").upper()
+    if country not in COUNTRIES:
+        return jsonify({"error": "Elige un país"}), 400
+    db = _get_db_safe()
+    if db is None:
+        return jsonify({"error": "Sin conexión con la base de datos"}), 503
+    snap = db.collection("crm_marcas").document(crm_id).get()
+    x = snap.to_dict() if snap.exists else None
+    web = str((x or {}).get("web") or "").strip()
+    dom = _norm_domain(web)
+    if not x or not dom or "." not in dom:
+        return jsonify({"error": "La marca no tiene una web válida en el Directorio de tiendas"}), 400
+    marca = {"name": str(x.get("nombre") or dom).strip(), "domain": dom,
+             "url": web if web.startswith("http") else "https://" + web}
+    save_active_country(country)
+    sid = _tienda_de_marca(marca, _tiendas_moder(country))
+    if sid:
+        return jsonify({"redirect": f"/tienda/{sid}"})
     save_active_brands([marca], country)
-    return redirect("/")
+    return jsonify({"status": "ok"})
 
 
 @app.route("/update-brands", methods=["POST"])
