@@ -3828,6 +3828,8 @@ def upload_to_admin():
                            "retiradas": cuenta["retirada"], "ultimaCuraduria": ahora, "ultimaCuraduriaPor": usuario}, merge=True)
 
     resumen = {"nuevas": 0, "actualizadas": 0, "agregadas": 0, "sin_cambios": 0, "omitidas": 0}
+    detalle = []           # 19-12-2026: por tienda, para la confirmación en pantalla
+    marcas_guardadas = set()
     written_stores = []
     tiendas_tocadas = {}   # store_id → nombre (para registrar rechazos)
     for b in brands:
@@ -3902,6 +3904,8 @@ def upload_to_admin():
             existentes_info[store_id] = {"nombre": _nombre_norm(nombre), "hosts": {_host(p.get("url")) for p in prods_robot} - {""}}
         resumen["nuevas" if tipo == "nueva" else "actualizadas" if tipo == "actualizada" else "sin_cambios"] += 1
         resumen["agregadas"] += n
+        detalle.append({"nombre": nombre, "tipo": tipo, "agregadas": n})
+        marcas_guardadas.add(nombre)
         written_stores.append(store_id)
         tiendas_tocadas[store_id] = nombre
         _pedir_etiquetado(db, store_id, ids_nuevas, usuario)
@@ -3928,11 +3932,34 @@ def upload_to_admin():
         except Exception as e:
             log_error_to_firestore("upload_to_admin_rechazos", str(e)[:300], {"store": store_id})
 
+    # 19-12-2026: lo que ya se guardó sale del Paso 4 (antes seguía apareciendo y se
+    # volvía a «guardar» en cada curaduría). Pasa a «conocidas» (previous_urls): no se
+    # vuelve a mostrar para curar y no cuenta como rechazada.
+    if marcas_guardadas:
+        try:
+            ses = load_session()
+            guardadas = [a for a in ses.get("accepted", []) if str(a.get("brand", "")).strip() in marcas_guardadas]
+            if guardadas:
+                ses["accepted"] = [a for a in ses.get("accepted", []) if str(a.get("brand", "")).strip() not in marcas_guardadas]
+                ya = {_norm_url(u) for u in ses.get("previous_urls", [])}
+                ses["previous_urls"] = list(ses.get("previous_urls", [])) + [a.get("product_url", "") for a in guardadas
+                                                                             if a.get("product_url") and _norm_url(a["product_url"]) not in ya]
+                for k in ("brand_order_override",):
+                    if isinstance(ses.get(k), list):
+                        ses[k] = [m for m in ses[k] if m not in marcas_guardadas]
+                if isinstance(ses.get("product_order_override"), dict):
+                    for m in marcas_guardadas:
+                        ses["product_order_override"].pop(m, None)
+                save_session(ses)
+        except Exception as e:
+            log_error_to_firestore("upload_to_admin_limpiar_sesion", str(e)[:300], {})
+
     return jsonify({
         "status": "ok",
         "stores": len(written_stores),
         "products": resumen["agregadas"],
         "resumen": resumen,
+        "detalle": detalle,
         "store_ids": written_stores,
     })
 
