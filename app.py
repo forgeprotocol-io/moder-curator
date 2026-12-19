@@ -2911,6 +2911,10 @@ def _tiendas_moder(country):
                 x = d.to_dict() or {}
                 if x.get("country") and str(x.get("country")).upper() != str(country).upper():
                     continue
+                # 19-12-2026 (fundador): una tienda SIN prendas no cuenta como «ya en MODÈR»
+                # (si no, el robot la mandaba a «curar lo nuevo» y nunca leía su catálogo).
+                if not (x.get("products") or []):
+                    continue
                 hosts = set()
                 for p in (x.get("products") or []):
                     try:
