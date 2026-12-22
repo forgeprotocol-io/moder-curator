@@ -3073,6 +3073,10 @@ def marca_leer(crm_id):
     sid = _tienda_de_marca(marca, _tiendas_moder(country))
     if sid:
         return jsonify({"redirect": f"/tienda/{sid}"})
+    # 22-12-2026: se recuerda de qué ficha del Directorio viene, para que la
+    # tienda nueva herede su web y su Instagram y quede enlazada (storeId).
+    flask_session["crm_origen"] = {"id": crm_id, "dom": dom, "web": marca["url"],
+                                   "ig": str((x or {}).get("instagram") or "").strip().lstrip("@")[:80]}
     save_active_brands([marca], country)
     return jsonify({"status": "ok"})
 
@@ -3807,6 +3811,7 @@ def upload_to_admin():
         return f"{slug_raw}_{country_code.lower()}"
 
     usuario = uid   # 18-12-2026: el correo de la cuenta del admin
+    origen_crm = flask_session.get("crm_origen") or {}
     ahora = datetime.utcnow().isoformat(timespec="seconds") + "Z"
     stores_col = db.collection("stores")
     import re as _re
@@ -3953,9 +3958,16 @@ def upload_to_admin():
                     productos.append(_prenda(p, f"{store_id}_c{base}_{i}"))
                 for n, p in enumerate(productos, start=1):
                     p["order"] = n
-                tx.set(ref, {"name": nombre, "products": productos, "isActive": True, "country": country,
+                doc_nuevo = {"name": nombre, "products": productos, "isActive": True, "country": country,
                              "curationRank": rank_nuevo, "order": rank_nuevo,
-                             "createdAt": _fs.SERVER_TIMESTAMP, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": usuario})
+                             "createdAt": _fs.SERVER_TIMESTAMP, "updatedAt": _fs.SERVER_TIMESTAMP, "updatedBy": usuario}
+                # 22-12-2026: web e Instagram cargados en el Directorio de tiendas.
+                if origen_crm and origen_crm.get("dom") and origen_crm["dom"] in {_host(p.get("url")) for p in productos}:
+                    doc_nuevo["website"] = origen_crm.get("web") or ""
+                    if origen_crm.get("ig"):
+                        doc_nuevo["instagram"] = origen_crm["ig"]
+                    tx.set(db.collection("crm_marcas").document(origen_crm["id"]), {"storeId": store_id}, merge=True)
+                tx.set(ref, doc_nuevo)
                 return "nueva", [p["id"] for p in productos]
             actuales = list((snap.to_dict() or {}).get("products") or [])
             ya = {_slug_de_url(p.get("url", "")) for p in actuales}
